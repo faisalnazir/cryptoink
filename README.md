@@ -86,6 +86,7 @@ bun build src/cli.jsx --compile --outfile cryptoink
 | `B` | Set buy price |
 | `A` | Set price alert |
 | `W` | Toggle watchlist ⭐ |
+| `U` | Update to latest version |
 
 ### Display
 | Key | Action |
@@ -96,6 +97,17 @@ bun build src/cli.jsx --compile --outfile cryptoink
 | `T` | Change theme |
 | `F` | Fullscreen chart |
 | `Q` | Quit |
+
+## 🔄 Update
+
+Update to the latest version:
+```bash
+# From within the app
+Press U
+
+# Or manually
+curl -fsSL https://raw.githubusercontent.com/faisalnazir/cryptoink/main/update.sh | bash
+```
 
 ## 📁 Configuration
 

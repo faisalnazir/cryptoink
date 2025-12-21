@@ -429,6 +429,13 @@ function App() {
       saveJson(CONFIG_DIR + '/watchlist.json', newList);
     }
     if (input === 'f') setFullscreenChart(f => !f);
+    if (input === 'u') {
+      const { execSync } = require('child_process');
+      try {
+        execSync('curl -fsSL https://raw.githubusercontent.com/faisalnazir/cryptoink/main/update.sh | bash', { stdio: 'inherit' });
+        process.exit(0);
+      } catch {}
+    }
     if (input === 'q') process.exit(0);
   });
 
