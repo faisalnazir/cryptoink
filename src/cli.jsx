@@ -94,26 +94,34 @@ function LineChart({ data, height = 12, logScale = false, theme }) {
   
   const min = Math.min(...data);
   const max = Math.max(...data);
+  const current = data[data.length - 1];
   const lines = chart.split('\n');
+  const chartWidth = lines[0]?.length - 11 || 0;
   
   // Gradient colors from top (green/cyan) to bottom (magenta/pink)
   const gradientColors = ['#00ff88', '#00ffcc', '#00ffff', '#00ccff', '#0088ff', '#0044ff', '#4400ff', '#8800ff', '#cc00ff', '#ff00cc'];
   
+  // Format current price label
+  const fmtCurrent = current >= 1000 ? `$${(current/1000).toFixed(1)}k` : current >= 1 ? `$${current.toFixed(0)}` : `$${current.toFixed(4)}`;
+  
   return (
     <Box flexDirection="column">
       {lines.map((line, i) => {
-        // Split line into label (first 10 chars) and chart
         const label = line.slice(0, 11);
         const chartPart = line.slice(11);
         const colorIdx = Math.min(Math.floor((i / lines.length) * gradientColors.length), gradientColors.length - 1);
+        // Add current price label at the end of the line closest to current value
+        const yPos = Math.floor((1 - (current - min) / (max - min || 1)) * (lines.length - 1));
+        const showLabel = i === yPos;
         return (
           <Text key={i}>
             <Text color={theme.secondary}>{label}</Text>
             <Text color={gradientColors[colorIdx]}>{chartPart}</Text>
+            {showLabel && <Text color={theme.accent} bold> ◀ {fmtCurrent}</Text>}
           </Text>
         );
       })}
-      <Text color={theme.accent}>  ▸ Low: ${min.toLocaleString()} │ High: ${max.toLocaleString()} │ {samples.length} pts {logScale ? '◉ LOG' : '○ LIN'}</Text>
+      <Text color={theme.accent}>  ▸ Low: ${min.toLocaleString()} │ High: ${max.toLocaleString()} │ Now: {fmtCurrent} │ {samples.length} pts {logScale ? '◉ LOG' : '○ LIN'}</Text>
     </Box>
   );
 }
@@ -237,7 +245,7 @@ function StatusBar({ theme, loading, fearGreed, btcDominance, alertMsg, searchQu
         {searchQuery !== null && <Text color={theme.accent} bold> │ /{searchQuery}_</Text>}
       </Box>
       <Text color={theme.secondary}>
-        <Text color={theme.accent}>/</Text>Search <Text color={theme.accent}>S</Text>Sort <Text color={theme.accent}>W</Text>Watch <Text color={theme.accent}>F</Text>Full <Text color={theme.accent}>A</Text>Alert
+        <Text color={theme.accent}>↑↓</Text>Nav <Text color={theme.accent}>←→</Text>Time <Text color={theme.accent}>Tab</Text>View <Text color={theme.accent}>/</Text>Search <Text color={theme.accent}>C</Text>Chart <Text color={theme.accent}>L</Text>Log <Text color={theme.accent}>T</Text>Theme <Text color={theme.accent}>F</Text>Full <Text color={theme.accent}>Q</Text>Quit
       </Text>
       <Text color={theme.secondary}>⏱ {time}</Text>
     </Box>
@@ -271,6 +279,7 @@ function App() {
   const [alerts, setAlerts] = useState(() => loadJson(ALERTS_FILE, []));
   const [alertMsg, setAlertMsg] = useState(null);
   const [portfolioHistory, setPortfolioHistory] = useState(() => loadJson(PORTFOLIO_HISTORY_FILE, []));
+  const [calcPortfolioHistory, setCalcPortfolioHistory] = useState([]);
   const [searchQuery, setSearchQuery] = useState(null);
   const [interval, setIntervalIdx] = useState(2);
   const [chartType, setChartType] = useState('line');
@@ -459,6 +468,75 @@ function App() {
     }
   }, [prices, stocks, portfolio]);
 
+  // Fetch historical portfolio value based on timeframe
+  // Portfolio intervals: 1D, 1W, 1Y, 5Y, 10Y
+  useEffect(() => {
+    if (selectedType !== 'portfolio' || !portfolio.holdings.length) return;
+    const fetchPortfolioHistory = async () => {
+      try {
+        const cryptoHoldings = portfolio.holdings.filter(h => !h.isStock);
+        const stockHoldings = portfolio.holdings.filter(h => h.isStock);
+        
+        // Portfolio timeframes: 1D, 1W, 1Y, 5Y, 10Y
+        const cryptoIntervals = ['1h', '4h', '1d', '1w', '1M'];
+        const cryptoLimits = [24, 42, 365, 260, 120]; // 1 day, 1 week, 1 year, 5 years, 10 years
+        const stockIntervals = ['1h', '1d', '1d', '1wk', '1mo'];
+        const stockDays = [1, 7, 365, 5*365, 10*365];
+        
+        // Fetch crypto history from Binance
+        const cryptoData = await Promise.all(
+          cryptoHoldings.map(async h => {
+            try {
+              const symbol = h.symbol.endsWith('USDT') ? h.symbol : h.symbol + 'USDT';
+              const res = await fetch(`https://api.binance.com/api/v3/klines?symbol=${symbol}&interval=${cryptoIntervals[interval]}&limit=${cryptoLimits[interval]}`);
+              const data = await res.json();
+              if (Array.isArray(data)) {
+                return { amount: h.amount, prices: data.map(k => +k[4]) };
+              }
+            } catch {}
+            return { amount: h.amount, prices: [] };
+          })
+        );
+        
+        // Fetch stock history from Yahoo Finance
+        const stockData = await Promise.all(
+          stockHoldings.map(async h => {
+            try {
+              const result = await yahooFinance.chart(h.symbol, {
+                interval: stockIntervals[interval],
+                period1: new Date(Date.now() - stockDays[interval] * 24 * 60 * 60 * 1000),
+              });
+              if (result?.quotes?.length) {
+                return { amount: h.amount, prices: result.quotes.map(q => q.close).filter(Boolean) };
+              }
+            } catch {}
+            return { amount: h.amount, prices: [] };
+          })
+        );
+        
+        // Combine and align data
+        const allData = [...cryptoData, ...stockData].filter(h => h.prices.length > 0);
+        if (!allData.length) {
+          setCalcPortfolioHistory([]);
+          return;
+        }
+        
+        const maxLen = Math.max(...allData.map(h => h.prices.length));
+        const values = [];
+        for (let i = 0; i < maxLen; i++) {
+          let total = 0;
+          for (const h of allData) {
+            const idx = h.prices.length === maxLen ? i : Math.floor(i * h.prices.length / maxLen);
+            if (h.prices[idx]) total += h.amount * h.prices[idx];
+          }
+          if (total > 0) values.push({ v: total });
+        }
+        setCalcPortfolioHistory(values);
+      } catch (e) { console.error(e); }
+    };
+    fetchPortfolioHistory();
+  }, [selectedType, portfolio, interval]);
+
   useEffect(() => {
     const fetchPrices = async () => {
       try {
@@ -620,30 +698,35 @@ function App() {
 
   // Full screen portfolio view
   if (selectedType === 'portfolio') {
+    const termRows = process.stdout.rows || 40;
+    const chartHeight = Math.max(8, Math.floor(termRows * 0.5));
+    const listHeight = Math.max(5, termRows - chartHeight - 8);
+    
     return (
-      <Box flexDirection="column" width="100%">
-        <Box flexGrow={1} width="100%">
+      <Box flexDirection="column" width="100%" height={termRows}>
+        <Box width="100%" height={listHeight}>
           <Box flexDirection="column" borderStyle="round" borderColor={theme.accent} paddingX={1} flexGrow={1}>
             <Box justifyContent="space-between">
               <Text color={theme.accent} bold>━━ PORTFOLIO ━━</Text>
-              <Text color={theme.primary} bold>Total: ${portfolioTotal.toFixed(2)}</Text>
+              <Text color={theme.primary} bold>Total: ${portfolioTotal.toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2})}</Text>
               <Text color={priceChange >= 0 ? theme.bull : theme.bear}>{priceChange >= 0 ? '▲' : '▼'} {Math.abs(priceChange).toFixed(2)}%</Text>
             </Box>
             <Box marginTop={1}>
               <Box flexDirection="column" marginRight={2}>
-                <Text color={theme.secondary} bold>{'Symbol'.padEnd(8)}{'Amount'.padStart(10)}{'Value'.padStart(12)}{'P&L'.padStart(10)}</Text>
-                {portfolio.holdings.map(h => {
+                <Text color={theme.secondary} bold>{'Symbol'.padEnd(8)}{'Amount'.padStart(12)}{'Value'.padStart(14)}{'P&L'.padStart(12)}</Text>
+                {portfolio.holdings.slice(0, listHeight - 3).map(h => {
                   const price = h.isStock ? (stocks[h.symbol]?.price || 0) : (prices[h.symbol + 'USDT'] || 0);
                   const value = h.amount * price;
                   const cost = h.amount * h.buyPrice;
                   const pnl = value - cost;
                   const pnlPct = cost > 0 ? (pnl / cost) * 100 : 0;
+                  const fmt = n => n.toLocaleString(undefined, {maximumFractionDigits: 0});
                   return (
                     <Text key={h.symbol}>
                       <Text color={theme.primary}>{h.symbol.padEnd(8)}</Text>
-                      <Text color="white">{h.amount.toFixed(h.isStock ? 0 : 4).padStart(10)}</Text>
-                      <Text color="white">{('$' + value.toFixed(0)).padStart(12)}</Text>
-                      <Text color={pnl >= 0 ? theme.bull : theme.bear}>{(pnl >= 0 ? '+' : '') + pnl.toFixed(0).padStart(9)} ({pnlPct >= 0 ? '+' : ''}{pnlPct.toFixed(1)}%)</Text>
+                      <Text color="white">{h.amount.toFixed(h.isStock ? 0 : 4).padStart(12)}</Text>
+                      <Text color="white">{('$' + fmt(value)).padStart(14)}</Text>
+                      <Text color={pnl >= 0 ? theme.bull : theme.bear}>{((pnl >= 0 ? '+$' : '-$') + fmt(Math.abs(pnl))).padStart(12)} ({pnlPct >= 0 ? '+' : ''}{pnlPct.toFixed(1)}%)</Text>
                     </Text>
                   );
                 })}
@@ -651,9 +734,19 @@ function App() {
             </Box>
           </Box>
         </Box>
-        <Box flexDirection="column" borderStyle="round" borderColor={theme.secondary} paddingX={1} width="100%">
-          <Text color={theme.accent} bold>📈 Portfolio Value History ({portfolioHistory.length} points)</Text>
-          <LineChart data={portfolioHistory.map(p => p.v)} logScale={logScale} theme={theme} />
+        <Box flexDirection="column" borderStyle="round" borderColor={theme.secondary} paddingX={1} width="100%" height={chartHeight + 4}>
+          <Box justifyContent="space-between">
+            <Text color={theme.accent} bold>📈 Portfolio Value History</Text>
+            <Box>
+              {['1D', '1W', '1Y', '5Y', '10Y'].map((label, i) => (
+                <Text key={label} color={i === interval ? theme.accent : theme.secondary} bold={i === interval} inverse={i === interval}> {label} </Text>
+              ))}
+            </Box>
+          </Box>
+          {calcPortfolioHistory.length > 1 
+            ? <LineChart data={calcPortfolioHistory.map(p => p.v)} height={chartHeight} logScale={logScale} theme={theme} />
+            : <Text color={theme.secondary}><Spinner type="dots" /> Loading historical data...</Text>
+          }
         </Box>
         <Box borderStyle="single" borderColor={theme.secondary} width="100%">
           <StatusBar theme={theme} loading={loading} fearGreed={fearGreed} btcDominance={btcDominance} alertMsg={alertMsg} searchQuery={searchQuery} />
