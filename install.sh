@@ -21,7 +21,7 @@ if [ -d "$INSTALL_DIR" ]; then
     git pull
 else
     echo "📥 Downloading CryptoInk..."
-    git clone https://github.com/YOUR_USERNAME/cryptoink.git "$INSTALL_DIR"
+    git clone https://github.com/faisalnazir/cryptoink.git "$INSTALL_DIR"
     cd "$INSTALL_DIR"
 fi
 

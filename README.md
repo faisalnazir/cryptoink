@@ -20,7 +20,7 @@ A beautiful terminal-based cryptocurrency and stock tracker built with React Ink
 ### Quick Install (macOS/Linux)
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/YOUR_USERNAME/cryptoink/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/faisalnazir/cryptoink/main/install.sh | bash
 ```
 
 ### Manual Install
@@ -29,7 +29,7 @@ Requires [Bun](https://bun.sh) runtime.
 
 ```bash
 # Clone the repo
-git clone https://github.com/YOUR_USERNAME/cryptoink.git
+git clone https://github.com/faisalnazir/cryptoink.git
 cd cryptoink
 
 # Install dependencies
