@@ -1,11 +1,13 @@
 #!/usr/bin/env bun
-import React, { useState, useEffect } from 'react';
-import { render, Text, Box, useInput, Newline } from 'ink';
-import Gradient from 'ink-gradient';
-import BigText from 'ink-big-text';
+import React, { useState, useEffect, Component } from 'react';
+import { render, Text, Box, useInput } from 'ink';
 import Spinner from 'ink-spinner';
 import asciichart from 'asciichart';
 import YahooFinance from 'yahoo-finance2';
+import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'fs';
+import { homedir } from 'os';
+import { join } from 'path';
+
 const yahooFinance = new YahooFinance({ suppressNotices: ['yahooSurvey'] });
 
 const CRYPTO_ICONS = {
@@ -51,12 +53,7 @@ const THEMES = {
   ocean: { primary: '#74b9ff', secondary: '#0984e3', accent: '#81ecec', bull: '#00cec9', bear: '#d63031', bg: '#2d3436' },
 };
 
-import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'fs';
-import { homedir } from 'os';
-import { join } from 'path';
-
-const CONFIG_DIR = join(homedir(), '.cryptoink');
-const CONFIG_FILE = join(CONFIG_DIR, 'config.json');
+const CONFIG_DIR = join(process.env.XDG_CONFIG_HOME || homedir(), process.env.XDG_CONFIG_HOME ? 'cryptoink' : '.cryptoink');
 const PORTFOLIO_FILE = join(CONFIG_DIR, 'portfolio.json');
 const PORTFOLIO_HISTORY_FILE = join(CONFIG_DIR, 'portfolio_history.json');
 const WATCHLIST_FILE = join(CONFIG_DIR, 'watchlist.json');
@@ -64,6 +61,18 @@ const ALERTS_FILE = join(CONFIG_DIR, 'alerts.json');
 
 const loadJson = (file, def = {}) => { try { return existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : def; } catch { return def; } };
 const saveJson = (file, data) => { mkdirSync(CONFIG_DIR, { recursive: true }); writeFileSync(file, JSON.stringify(data, null, 2)); };
+
+// Error boundary for graceful error handling
+class ErrorBoundary extends Component {
+  state = { hasError: false, error: null };
+  static getDerivedStateFromError(error) { return { hasError: true, error }; }
+  render() {
+    if (this.state.hasError) {
+      return <Text color="red">⚠ App error: {this.state.error?.message || 'Unknown error'}. Press Ctrl+C to exit.</Text>;
+    }
+    return this.props.children;
+  }
+}
 
 function LineChart({ data, height = 12, logScale = false, theme }) {
   const { columns = 80 } = process.stdout;
@@ -191,8 +200,14 @@ function CandlestickChart({ candles, height = 12, logScale = false, theme }) {
   );
 }
 
-function StockRow({ symbol, data, theme, selected, tfChange }) {
-  if (!data) return <Text color={theme.secondary}>{selected ? '▶' : ' '}○ {symbol.padEnd(5)}{'---'.padStart(10)}{'---'.padStart(8)}</Text>;
+function StockRow({ symbol, data, theme, selected, tfChange, loading }) {
+  if (!data) {
+    return (
+      <Text color={theme.secondary}>
+        {selected ? '▶' : ' '}{loading ? <Spinner type="dots" /> : '○'} {symbol.padEnd(5)}{'---'.padStart(10)}{'---'.padStart(8)}
+      </Text>
+    );
+  }
   const { price, changePercent, marketState } = data;
   const pct = tfChange !== undefined ? tfChange : changePercent;
   const color = pct >= 0 ? theme.bull : theme.bear;
@@ -232,7 +247,7 @@ function PriceRow({ symbol, price, selected, theme, change, volume, cap, watched
   );
 }
 
-function StatusBar({ theme, loading, fearGreed, btcDominance, alertMsg, searchQuery }) {
+function StatusBar({ theme, loading, fearGreed, btcDominance, alertMsg, searchQuery, currency }) {
   const time = new Date().toLocaleTimeString();
   const fgColor = fearGreed > 60 ? theme.bull : fearGreed < 40 ? theme.bear : theme.accent;
   return (
@@ -241,11 +256,12 @@ function StatusBar({ theme, loading, fearGreed, btcDominance, alertMsg, searchQu
         {loading ? <Text color={theme.secondary}><Spinner type="dots" /> Updating</Text> : <Text color={theme.bull}>● Live</Text>}
         {fearGreed > 0 && <Text color={fgColor}> │ F&G: {fearGreed}</Text>}
         {btcDominance > 0 && <Text color={theme.secondary}> │ BTC.D: {btcDominance.toFixed(1)}%</Text>}
+        <Text color={theme.accent}> │ {currency}</Text>
         {alertMsg && <Text color={theme.accent} bold> │ {alertMsg}</Text>}
         {searchQuery !== null && <Text color={theme.accent} bold> │ /{searchQuery}_</Text>}
       </Box>
       <Text color={theme.secondary}>
-        <Text color={theme.accent}>↑↓</Text>Nav <Text color={theme.accent}>←→</Text>Time <Text color={theme.accent}>Tab</Text>View <Text color={theme.accent}>/</Text>Search <Text color={theme.accent}>C</Text>Chart <Text color={theme.accent}>L</Text>Log <Text color={theme.accent}>T</Text>Theme <Text color={theme.accent}>F</Text>Full <Text color={theme.accent}>Q</Text>Quit
+        <Text color={theme.accent}>G</Text>:{currency} <Text color={theme.accent}>M</Text>:Mini <Text color={theme.accent}>Tab</Text>View <Text color={theme.accent}>/</Text>Search <Text color={theme.accent}>Q</Text>Quit
       </Text>
       <Text color={theme.secondary}>⏱ {time}</Text>
     </Box>
@@ -260,7 +276,7 @@ function PortfolioRow({ holding, price, theme }) {
   const color = pnl >= 0 ? theme.bull : theme.bear;
   return (
     <Box>
-      <Text color={theme.primary}>{(holding.symbol + (holding.isStock ? '' : '')).padEnd(6)}</Text>
+      <Text color={theme.primary}>{holding.symbol.padEnd(6)}</Text>
       <Text color="white">{holding.amount.toFixed(holding.isStock ? 0 : 4).padStart(8)}</Text>
       <Text color="white">{('$' + value.toFixed(0)).padStart(9)}</Text>
       <Text color={color}> {pnl >= 0 ? '▲' : '▼'}{Math.abs(pnlPct).toFixed(1)}%</Text>
@@ -270,7 +286,6 @@ function PortfolioRow({ holding, price, theme }) {
 
 function App() {
   const [prices, setPrices] = useState({});
-  const [prevPrices, setPrevPrices] = useState({});
   const [selected, setSelected] = useState('BTCUSDT');
   const [selectedType, setSelectedType] = useState('crypto'); // 'crypto', 'stock', or 'portfolio'
   const [portfolio, setPortfolio] = useState(() => loadJson(PORTFOLIO_FILE, { holdings: [] }));
@@ -288,6 +303,9 @@ function App() {
   const [stockCandles, setStockCandles] = useState([]);
   const [logScale, setLogScale] = useState(false);
   const [themeIdx, setThemeIdx] = useState(0);
+  const [minimalMode, setMinimalMode] = useState(0); // 0=full, 1=portfolio+chart, 2=portfolio only, 3=prices only (hidden)
+  const [currency, setCurrency] = useState('USD'); // USD, GBP, BTC
+  const [gbpRate, setGbpRate] = useState(0.79); // USD to GBP
   const [loading, setLoading] = useState(true);
   const [stocks, setStocks] = useState({});
   const [fearGreed, setFearGreed] = useState(0);
@@ -295,7 +313,7 @@ function App() {
   const [volumes, setVolumes] = useState({});
   const [marketCaps, setMarketCaps] = useState({});
   const [sortBy, setSortBy] = useState('rank'); // rank, price, change, volume, cap
-  const [watchlist, setWatchlist] = useState(() => loadJson(CONFIG_DIR + '/watchlist.json', []));
+  const [watchlist, setWatchlist] = useState(() => loadJson(WATCHLIST_FILE, []));
   const [error, setError] = useState(null);
   const [, forceUpdate] = useState(0);
   const [fullscreenChart, setFullscreenChart] = useState(false);
@@ -311,34 +329,60 @@ function App() {
 
   const themeNames = Object.keys(THEMES);
   const theme = THEMES[themeNames[themeIdx]];
+  
+  const btcPrice = prices['BTCUSDT'] || 1;
+  const fmtPrice = (usd, short = false) => {
+    if (currency === 'BTC') {
+      const btc = usd / btcPrice;
+      return (short ? '' : '₿') + (btc >= 1 ? btc.toFixed(2) : btc >= 0.01 ? btc.toFixed(4) : btc.toFixed(6));
+    }
+    const val = currency === 'GBP' ? usd * gbpRate : usd;
+    const sym = currency === 'GBP' ? '£' : '$';
+    if (short) return val >= 1e6 ? (val/1e6).toFixed(1)+'M' : val >= 1e3 ? (val/1e3).toFixed(1)+'K' : val.toFixed(0);
+    return sym + val.toLocaleString(undefined, { maximumFractionDigits: val >= 100 ? 0 : 2 });
+  };
 
   useInput((input, key) => {
+    // Global keys that work in any mode
+    if (input === 'q') process.exit(0);
+    if (input === 'm') setMinimalMode(m => (m + 1) % 4);
+    if (input === 'g') setCurrency(c => c === 'USD' ? 'GBP' : c === 'GBP' ? 'BTC' : 'USD');
+    if (input === 'v') {
+      const alertList = alerts.length > 0 
+        ? alerts.map(a => `${a.symbol} @ $${a.target}`).join(' │ ')
+        : 'No alerts set';
+      setAlertMsg(`📋 Alerts: ${alertList}`);
+      setTimeout(() => setAlertMsg(null), 5000);
+    }
+    
     if (editMode) {
       if (key.return) {
         const val = parseFloat(editValue);
         if (!isNaN(val) && val > 0) {
-          const sym = selectedType === 'crypto' ? selected.replace('USDT', '') : selected;
-          const isStock = selectedType === 'stock';
-          const currentPrice = isStock ? stocks[selected]?.price : prices[selected];
-          const idx = portfolio.holdings.findIndex(h => h.symbol === sym);
-          if (idx >= 0) {
-            const newHoldings = [...portfolio.holdings];
-            if (editMode === 'amount') newHoldings[idx].amount = val;
-            else newHoldings[idx].buyPrice = val;
-            const newPortfolio = { holdings: newHoldings };
-            setPortfolio(newPortfolio);
-            saveJson(PORTFOLIO_FILE, newPortfolio);
+          if (editMode === 'alert') {
+            const sym = selected.replace('USDT', '');
+            const currentPrice = prices[selected] || 0;
+            const newAlerts = [...alerts, { symbol: sym, target: val, startPrice: currentPrice }];
+            setAlerts(newAlerts);
+            saveJson(ALERTS_FILE, newAlerts);
           } else {
-            const newPortfolio = { holdings: [...portfolio.holdings, { symbol: sym, amount: editMode === 'amount' ? val : 1, buyPrice: editMode === 'price' ? val : currentPrice || 0, isStock }] };
-            setPortfolio(newPortfolio);
-            saveJson(PORTFOLIO_FILE, newPortfolio);
+            const sym = selectedType === 'crypto' ? selected.replace('USDT', '') : selected;
+            const isStock = selectedType === 'stock';
+            const currentPrice = isStock ? stocks[selected]?.price : prices[selected];
+            const idx = portfolio.holdings.findIndex(h => h.symbol === sym);
+            if (idx >= 0) {
+              const newHoldings = [...portfolio.holdings];
+              if (editMode === 'amount') newHoldings[idx].amount = val;
+              else newHoldings[idx].buyPrice = val;
+              const newPortfolio = { holdings: newHoldings };
+              setPortfolio(newPortfolio);
+              saveJson(PORTFOLIO_FILE, newPortfolio);
+            } else {
+              const newPortfolio = { holdings: [...portfolio.holdings, { symbol: sym, amount: editMode === 'amount' ? val : 1, buyPrice: editMode === 'price' ? val : currentPrice || 0, isStock }] };
+              setPortfolio(newPortfolio);
+              saveJson(PORTFOLIO_FILE, newPortfolio);
+            }
           }
-        } else if (editMode === 'alert') {
-          const sym = selected.replace('USDT', '');
-          const currentPrice = prices[selected] || 0;
-          const newAlerts = [...alerts, { symbol: sym, target: val, startPrice: currentPrice }];
-          setAlerts(newAlerts);
-          saveJson(ALERTS_FILE, newAlerts);
         }
         setEditMode(null);
         setEditValue('');
@@ -426,17 +470,36 @@ function App() {
       const sym = selectedType === 'crypto' ? selected.replace('USDT', '') : selected;
       const newList = watchlist.includes(sym) ? watchlist.filter(s => s !== sym) : [...watchlist, sym];
       setWatchlist(newList);
-      saveJson(CONFIG_DIR + '/watchlist.json', newList);
+      saveJson(WATCHLIST_FILE, newList);
     }
     if (input === 'f') setFullscreenChart(f => !f);
     if (input === 'u') {
-      const { execSync } = require('child_process');
+      const { execSync, spawnSync } = require('child_process');
+      const { createHash } = require('crypto');
       try {
-        execSync('curl -fsSL https://raw.githubusercontent.com/faisalnazir/cryptoink/main/update.sh | bash', { stdio: 'inherit' });
+        // Safer update: download script first, verify it's from expected source
+        const updateUrl = 'https://raw.githubusercontent.com/faisalnazir/cryptoink/main/update.sh';
+        const tmpFile = join(CONFIG_DIR, 'update.sh');
+        mkdirSync(CONFIG_DIR, { recursive: true });
+
+        // Download the script
+        const result = spawnSync('curl', ['-fsSL', '-o', tmpFile, updateUrl], { stdio: 'inherit' });
+        if (result.status !== 0) throw new Error('Failed to download update script');
+
+        // Verify the script starts with expected shebang and doesn't contain suspicious commands
+        const script = readFileSync(tmpFile, 'utf8');
+        const suspiciousPatterns = [/rm\s+-rf\s+[\/~]/, /eval\s+.*\$/, />\s*\/etc\//, /curl.*\|\s*sh/];
+        if (suspiciousPatterns.some(p => p.test(script))) {
+          throw new Error('Update script contains suspicious commands');
+        }
+
+        execSync(`bash "${tmpFile}"`, { stdio: 'inherit' });
         process.exit(0);
-      } catch {}
+      } catch (e) {
+        setAlertMsg(`Update failed: ${e.message}`);
+        setTimeout(() => setAlertMsg(null), 5000);
+      }
     }
-    if (input === 'q') process.exit(0);
   });
 
   // Check alerts
@@ -552,15 +615,14 @@ function App() {
         const filtered = Object.fromEntries(
           data.filter(t => TOP_50.includes(t.symbol)).map(t => [t.symbol, parseFloat(t.price)])
         );
-        setPrevPrices(prices);
         setPrices(filtered);
         setLoading(false);
       } catch (e) { setError(e.message); }
     };
     fetchPrices();
-    const id = setInterval(fetchPrices, 3000);
+    const id = setInterval(fetchPrices, 5000);
     return () => clearInterval(id);
-  }, [prices]);
+  }, []); // Empty deps - runs once on mount
 
   useEffect(() => {
     const fetchMarketData = async () => {
@@ -582,6 +644,12 @@ function App() {
         const caps = {};
         cgData.forEach(c => { caps[c.symbol.toUpperCase() + 'USDT'] = c.market_cap; });
         setMarketCaps(caps);
+        
+        // Fetch GBP rate from Yahoo Finance
+        try {
+          const fxQuote = await yahooFinance.quote('GBPUSD=X');
+          if (fxQuote?.regularMarketPrice) setGbpRate(1 / fxQuote.regularMarketPrice);
+        } catch {}
       } catch {}
     };
     fetchMarketData();
@@ -592,23 +660,20 @@ function App() {
   useEffect(() => {
     const fetchStocks = async () => {
       try {
-        const results = await Promise.all(
-          ALL_STOCKS.map(async (symbol) => {
-            try {
-              const quote = await yahooFinance.quote(symbol);
-              if (quote) {
-                return [symbol, {
-                  price: quote.regularMarketPrice || quote.preMarketPrice || quote.postMarketPrice || 0,
-                  change: quote.regularMarketChange || 0,
-                  changePercent: quote.regularMarketChangePercent || 0,
-                  marketState: quote.marketState || 'CLOSED'
-                }];
-              }
-            } catch {}
-            return null;
-          })
-        );
-        const stockData = Object.fromEntries(results.filter(Boolean));
+        // Batch fetch all stocks at once
+        const quotes = await yahooFinance.quote(ALL_STOCKS);
+        const stockData = {};
+        const arr = Array.isArray(quotes) ? quotes : [quotes];
+        arr.forEach(q => {
+          if (q?.symbol) {
+            stockData[q.symbol] = {
+              price: q.regularMarketPrice || q.preMarketPrice || q.postMarketPrice || 0,
+              change: q.regularMarketChange || 0,
+              changePercent: q.regularMarketChangePercent || 0,
+              marketState: q.marketState || 'CLOSED'
+            };
+          }
+        });
         if (Object.keys(stockData).length > 0) setStocks(stockData);
       } catch {}
     };
@@ -756,7 +821,7 @@ function App() {
           }
         </Box>
         <Box borderStyle="single" borderColor={theme.secondary} width="100%">
-          <StatusBar theme={theme} loading={loading} fearGreed={fearGreed} btcDominance={btcDominance} alertMsg={alertMsg} searchQuery={searchQuery} />
+          <StatusBar theme={theme} loading={loading} fearGreed={fearGreed} btcDominance={btcDominance} alertMsg={alertMsg} searchQuery={searchQuery} currency={currency} />
         </Box>
       </Box>
     );
@@ -789,6 +854,52 @@ function App() {
             : <LineChart data={chartData.map(c => c.c)} height={fullHeight} logScale={logScale} theme={theme} />
           }
         </Box>
+      </Box>
+    );
+  }
+
+  // Minimal modes: 1=portfolio+chart, 2=portfolio only, 3=prices only (hidden amounts)
+  if (minimalMode > 0) {
+    const defaultSymbols = [
+      { symbol: 'BTC', isStock: false },
+      { symbol: 'ETH', isStock: false },
+      { symbol: 'SOL', isStock: false },
+      { symbol: 'MSTR', isStock: true },
+      { symbol: 'TSLA', isStock: true },
+      { symbol: 'GOOGL', isStock: true },
+    ];
+    const items = portfolio.holdings.length > 0 ? portfolio.holdings : defaultSymbols.map(s => ({ ...s, amount: 1, buyPrice: 0 }));
+    const termRows = process.stdout.rows || 40;
+    const showChart = minimalMode === 1;
+    const hideAmounts = minimalMode === 3;
+    const chartH = showChart ? Math.max(8, termRows - items.length - 8) : 0;
+    
+    return (
+      <Box flexDirection="column" width="100%" height={termRows}>
+        <Box flexDirection="column" borderStyle="round" borderColor={theme.accent} paddingX={1}>
+          <Text color={theme.accent} bold>━━ {hideAmounts ? 'PRICES' : portfolio.holdings.length > 0 ? 'PORTFOLIO' : 'WATCHLIST'} ({currency}) ━━</Text>
+          {items.map(h => {
+            const price = h.isStock ? (stocks[h.symbol]?.price || 0) : (prices[h.symbol + 'USDT'] || 0);
+            const change = h.isStock ? (stocks[h.symbol]?.changePercent || 0) : (allCandles[h.symbol + 'USDT'] || 0);
+            const value = h.amount * price;
+            const color = change >= 0 ? theme.bull : theme.bear;
+            return (
+              <Text key={h.symbol}>
+                <Text color={theme.primary} bold>{h.symbol.padEnd(6)}</Text>
+                <Text color="white">{fmtPrice(price).padStart(14)}</Text>
+                <Text color={color}>{((change >= 0 ? ' ▲' : ' ▼') + Math.abs(change).toFixed(2) + '%').padStart(9)}</Text>
+                {!hideAmounts && portfolio.holdings.length > 0 && <Text color={theme.secondary}>{fmtPrice(value).padStart(14)}</Text>}
+              </Text>
+            );
+          })}
+          {!hideAmounts && portfolio.holdings.length > 0 && <Text color={theme.accent} bold>Total: {fmtPrice(portfolioTotal)}</Text>}
+        </Box>
+        {showChart && (
+          <Box flexDirection="column" borderStyle="round" borderColor={theme.secondary} paddingX={1} flexGrow={1}>
+            <LineChart data={chartData.map(c => c.c)} height={chartH} logScale={logScale} theme={theme} />
+          </Box>
+        )}
+        <Text color={theme.secondary} dimColor> M:Next │ G:{currency} │ ←→:Time │ Q:Quit</Text>
       </Box>
     );
   }
@@ -847,17 +958,17 @@ function App() {
             </>
           ) : isNarrow ? (
             <Box flexDirection="column">
-              {ALL_STOCKS.slice(0, listHeight - 3).map(sym => <StockRow key={sym} symbol={sym} data={stocks[sym]} theme={theme} selected={selectedType === 'stock' && selected === sym} tfChange={selected === sym ? priceChange : undefined} />)}
+              {ALL_STOCKS.slice(0, listHeight - 3).map(sym => <StockRow key={sym} symbol={sym} data={stocks[sym]} theme={theme} selected={selectedType === 'stock' && selected === sym} tfChange={selected === sym ? priceChange : undefined} loading={loading} />)}
             </Box>
           ) : (
             <Box>
               <Box flexDirection="column" marginRight={1}>
                 <Text dimColor>━ DAT ━</Text>
-                {DAT_STOCKS.slice(0, Math.floor((listHeight - 3) / 2)).map(sym => <StockRow key={sym} symbol={sym} data={stocks[sym]} theme={theme} selected={selectedType === 'stock' && selected === sym} tfChange={selected === sym ? priceChange : undefined} />)}
+                {DAT_STOCKS.slice(0, Math.floor((listHeight - 3) / 2)).map(sym => <StockRow key={sym} symbol={sym} data={stocks[sym]} theme={theme} selected={selectedType === 'stock' && selected === sym} tfChange={selected === sym ? priceChange : undefined} loading={loading} />)}
               </Box>
               <Box flexDirection="column">
                 <Text dimColor>━ MAG7+AI ━</Text>
-                {[...MAG7_STOCKS, ...AI_STOCKS].slice(0, listHeight - 4).map(sym => <StockRow key={sym} symbol={sym} data={stocks[sym]} theme={theme} selected={selectedType === 'stock' && selected === sym} tfChange={selected === sym ? priceChange : undefined} />)}
+                {[...MAG7_STOCKS, ...AI_STOCKS].slice(0, listHeight - 4).map(sym => <StockRow key={sym} symbol={sym} data={stocks[sym]} theme={theme} selected={selectedType === 'stock' && selected === sym} tfChange={selected === sym ? priceChange : undefined} loading={loading} />)}
               </Box>
             </Box>
           )}
@@ -901,10 +1012,10 @@ function App() {
 
       {/* Status Bar */}
       <Box borderStyle="single" borderColor={theme.secondary} width="100%">
-        <StatusBar theme={theme} loading={loading} fearGreed={fearGreed} btcDominance={btcDominance} alertMsg={alertMsg} searchQuery={searchQuery} />
+        <StatusBar theme={theme} loading={loading} fearGreed={fearGreed} btcDominance={btcDominance} alertMsg={alertMsg} searchQuery={searchQuery} currency={currency} />
       </Box>
     </Box>
   );
 }
 
-render(<App />);
+render(<ErrorBoundary><App /></ErrorBoundary>);

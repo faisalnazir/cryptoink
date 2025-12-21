@@ -85,6 +85,7 @@ bun build src/cli.jsx --compile --outfile cryptoink
 | `P` | Add to portfolio (enter amount) |
 | `B` | Set buy price |
 | `A` | Set price alert |
+| `V` | View active alerts |
 | `W` | Toggle watchlist ⭐ |
 | `U` | Update to latest version |
 
@@ -96,6 +97,7 @@ bun build src/cli.jsx --compile --outfile cryptoink
 | `S` | Cycle sort (rank/price/change/volume/cap) |
 | `T` | Change theme |
 | `F` | Fullscreen chart |
+| `M` | Cycle minimal mode |
 | `Q` | Quit |
 
 ## 🔄 Update
