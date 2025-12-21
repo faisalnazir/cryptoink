@@ -1,4 +1,3 @@
-#!/usr/bin/env bun
 import React, { useState, useEffect, Component } from 'react';
 import { render, Text, Box, useInput } from 'ink';
 import Spinner from 'ink-spinner';
