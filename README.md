@@ -2,6 +2,8 @@
 
 A beautiful terminal-based cryptocurrency and stock tracker built with React Ink.
 
+![CryptoInk Screenshot](screenshot.png)
+
 ![CryptoInk](https://img.shields.io/badge/terminal-crypto%20tracker-00ffff?style=for-the-badge)
 ![Bun](https://img.shields.io/badge/Bun-Runtime-f9f1e1?style=for-the-badge&logo=bun)
 ![License](https://img.shields.io/badge/License-MIT-green?style=for-the-badge)
