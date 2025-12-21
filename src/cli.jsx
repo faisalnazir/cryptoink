@@ -501,26 +501,21 @@ function App() {
     if (input === 'x') setWatchlistOnly(w => !w);
     if (input === 'f') setFullscreenChart(f => !f);
     if (input === 'u') {
-      const { execSync, spawnSync } = require('child_process');
-      const { createHash } = require('crypto');
+      const { execSync } = require('child_process');
       try {
-        // Safer update: download script first, verify it's from expected source
-        const updateUrl = 'https://raw.githubusercontent.com/faisalnazir/cryptoink/main/update.sh';
-        const tmpFile = join(CONFIG_DIR, 'update.sh');
-        mkdirSync(CONFIG_DIR, { recursive: true });
-
-        // Download the script
-        const result = spawnSync('curl', ['-fsSL', '-o', tmpFile, updateUrl], { stdio: 'inherit' });
-        if (result.status !== 0) throw new Error('Failed to download update script');
-
-        // Verify the script starts with expected shebang and doesn't contain suspicious commands
-        const script = readFileSync(tmpFile, 'utf8');
-        const suspiciousPatterns = [/rm\s+-rf\s+[\/~]/, /eval\s+.*\$/, />\s*\/etc\//, /curl.*\|\s*sh/];
-        if (suspiciousPatterns.some(p => p.test(script))) {
-          throw new Error('Update script contains suspicious commands');
+        // Check if installed via npm
+        const isNpm = process.argv[1]?.includes('node_modules') || process.argv[1]?.includes('npx');
+        if (isNpm) {
+          setAlertMsg('Updating via npm...');
+          execSync('npm update -g cryptoink', { stdio: 'inherit' });
+        } else {
+          // Binary install - use update script
+          const updateUrl = 'https://raw.githubusercontent.com/faisalnazir/cryptoink/main/update.sh';
+          const tmpFile = join(CONFIG_DIR, 'update.sh');
+          mkdirSync(CONFIG_DIR, { recursive: true });
+          execSync(`curl -fsSL -o "${tmpFile}" "${updateUrl}"`, { stdio: 'inherit' });
+          execSync(`bash "${tmpFile}"`, { stdio: 'inherit' });
         }
-
-        execSync(`bash "${tmpFile}"`, { stdio: 'inherit' });
         process.exit(0);
       } catch (e) {
         setAlertMsg(`Update failed: ${e.message}`);

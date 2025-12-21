@@ -1,6 +1,6 @@
 {
   "name": "cryptoink",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Beautiful terminal-based cryptocurrency and stock tracker",
   "type": "module",
   "bin": {
