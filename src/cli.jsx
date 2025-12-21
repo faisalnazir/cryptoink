@@ -4,6 +4,7 @@ import { render, Text, Box, useInput, Newline } from 'ink';
 import Gradient from 'ink-gradient';
 import BigText from 'ink-big-text';
 import Spinner from 'ink-spinner';
+import asciichart from 'asciichart';
 import YahooFinance from 'yahoo-finance2';
 const yahooFinance = new YahooFinance({ suppressNotices: ['yahooSurvey'] });
 
@@ -66,62 +67,53 @@ const saveJson = (file, data) => { mkdirSync(CONFIG_DIR, { recursive: true }); w
 
 function LineChart({ data, height = 12, logScale = false, theme }) {
   const { columns = 80 } = process.stdout;
-  const chartHeight = height;
   if (data.length < 2) return <Text color={theme.secondary}><Spinner type="dots" /> Loading chart...</Text>;
-  const axisWidth = 12;
-  const availableWidth = Math.max(20, columns - axisWidth - 4);
-  const maxPoints = availableWidth * 2; // 2 points per braille char
-  const samples = data.slice(-maxPoints);
+  const availableWidth = Math.max(40, columns - 20);
   
-  const transform = v => logScale ? Math.log10(v) : v;
-  const invTransform = v => logScale ? Math.pow(10, v) : v;
+  // Resample data to fit width
+  const step = Math.max(1, Math.ceil(data.length / availableWidth));
+  const samples = [];
+  for (let i = 0; i < data.length; i += step) {
+    samples.push(logScale ? Math.log10(data[i]) : data[i]);
+  }
   
-  const transformed = samples.map(transform);
-  const min = Math.min(...transformed);
-  const max = Math.max(...transformed);
-  const range = max - min || 1;
+  // Add padding to min/max for better visibility
+  const sMin = Math.min(...samples);
+  const sMax = Math.max(...samples);
+  const padding = (sMax - sMin) * 0.05;
   
-  const braille = (dots) => String.fromCharCode(0x2800 + dots);
-  const cols = [];
-  for (let i = 0; i < samples.length - 1; i += 2) {
-    const col = [];
-    for (let row = 0; row < chartHeight; row++) {
-      let dots = 0;
-      for (let dx = 0; dx < 2; dx++) {
-        const idx = i + dx;
-        if (idx >= samples.length) continue;
-        const y = Math.floor(((transformed[idx] - min) / range) * (chartHeight * 4 - 1));
-        const targetRow = chartHeight - 1 - Math.floor(y / 4);
-        const dotY = 3 - (y % 4);
-        if (targetRow === row) {
-          dots |= dx === 0 ? (1 << [0,1,2,6][dotY]) : (1 << [3,4,5,7][dotY]);
-        }
-      }
-      col.push(dots);
+  const chart = asciichart.plot(samples, {
+    height: height,
+    min: sMin - padding,
+    max: sMax + padding,
+    format: x => {
+      const v = logScale ? Math.pow(10, x) : x;
+      return (v >= 1000 ? `$${(v/1000).toFixed(1)}k` : v >= 1 ? `$${v.toFixed(1)}` : `$${v.toFixed(4)}`).padStart(10);
     }
-    cols.push(col);
-  }
+  });
   
-  const trend = samples[samples.length - 1] >= samples[0];
-  const trendColor = trend ? theme.bull : theme.bear;
-  const formatPrice = v => v >= 1000 ? `$${(v/1000).toFixed(1)}k` : v >= 1 ? `$${v.toFixed(1)}` : `$${v.toFixed(4)}`;
+  const min = Math.min(...data);
+  const max = Math.max(...data);
+  const lines = chart.split('\n');
   
-  const lines = [];
-  for (let row = 0; row < chartHeight; row++) {
-    const yVal = invTransform(max - (row / (chartHeight - 1)) * range);
-    const label = formatPrice(yVal).padStart(axisWidth);
-    const chartLine = cols.map(col => braille(col[row])).join('');
-    lines.push({ label, chartLine });
-  }
+  // Gradient colors from top (green/cyan) to bottom (magenta/pink)
+  const gradientColors = ['#00ff88', '#00ffcc', '#00ffff', '#00ccff', '#0088ff', '#0044ff', '#4400ff', '#8800ff', '#cc00ff', '#ff00cc'];
   
-  const realMin = invTransform(min), realMax = invTransform(max);
   return (
     <Box flexDirection="column">
-      {lines.map((line, i) => (
-        <Text key={i}><Text color={theme.secondary}>{line.label}</Text><Text color={theme.primary}>│</Text><Text color={trendColor}>{line.chartLine}</Text></Text>
-      ))}
-      <Text color={theme.secondary}>{' '.repeat(axisWidth)}<Text color={theme.primary}>└{'─'.repeat(cols.length)}</Text></Text>
-      <Text color={theme.accent}>  ▸ Low: ${realMin.toLocaleString()} │ High: ${realMax.toLocaleString()} │ {samples.length} pts {logScale ? '◉ LOG' : '○ LIN'}</Text>
+      {lines.map((line, i) => {
+        // Split line into label (first 10 chars) and chart
+        const label = line.slice(0, 11);
+        const chartPart = line.slice(11);
+        const colorIdx = Math.min(Math.floor((i / lines.length) * gradientColors.length), gradientColors.length - 1);
+        return (
+          <Text key={i}>
+            <Text color={theme.secondary}>{label}</Text>
+            <Text color={gradientColors[colorIdx]}>{chartPart}</Text>
+          </Text>
+        );
+      })}
+      <Text color={theme.accent}>  ▸ Low: ${min.toLocaleString()} │ High: ${max.toLocaleString()} │ {samples.length} pts {logScale ? '◉ LOG' : '○ LIN'}</Text>
     </Box>
   );
 }
@@ -192,7 +184,7 @@ function CandlestickChart({ candles, height = 12, logScale = false, theme }) {
 }
 
 function StockRow({ symbol, data, theme, selected, tfChange }) {
-  if (!data) return <Text color={theme.secondary}>{selected ? '▶ ' : '  '}○ {symbol.padEnd(5)} {'---'.padStart(9)}  {'---'.padStart(7)}</Text>;
+  if (!data) return <Text color={theme.secondary}>{selected ? '▶' : ' '}○ {symbol.padEnd(5)}{'---'.padStart(10)}{'---'.padStart(8)}</Text>;
   const { price, changePercent, marketState } = data;
   const pct = tfChange !== undefined ? tfChange : changePercent;
   const color = pct >= 0 ? theme.bull : theme.bear;
@@ -202,11 +194,11 @@ function StockRow({ symbol, data, theme, selected, tfChange }) {
   
   return (
     <Box>
-      <Text color={selected ? theme.accent : theme.primary} bold={selected}>{selected ? '▶ ' : '  '}</Text>
-      <Text color={stateColor}>{stateIcon} </Text>
+      <Text color={selected ? theme.accent : theme.primary} bold={selected}>{selected ? '▶' : ' '}</Text>
+      <Text color={stateColor}>{stateIcon}</Text>
       <Text color={selected ? theme.accent : theme.primary} bold={selected}>{symbol.padEnd(5)}</Text>
-      <Text color="white">{('$' + price.toFixed(2)).padStart(9)}</Text>
-      <Text color={color}> {arrow}{Math.abs(pct).toFixed(2).padStart(5)}%</Text>
+      <Text color="white">{('$' + price.toFixed(2)).padStart(10)}</Text>
+      <Text color={color}>{(arrow + Math.abs(pct).toFixed(2) + '%').padStart(8)}</Text>
     </Box>
   );
 }
@@ -217,16 +209,17 @@ function PriceRow({ symbol, price, selected, theme, change, volume, cap, watched
   const arrow = pctChange >= 0 ? '▲' : '▼';
   const color = pctChange >= 0 ? theme.bull : theme.bear;
   const priceStr = price < 0.01 ? price.toFixed(6) : price < 1 ? price.toFixed(4) : price.toFixed(2);
-  const volStr = volume ? (volume >= 1e9 ? (volume/1e9).toFixed(1)+'B' : volume >= 1e6 ? (volume/1e6).toFixed(0)+'M' : (volume/1e3).toFixed(0)+'K') : '';
-  const capStr = cap ? (cap >= 1e12 ? (cap/1e12).toFixed(1)+'T' : cap >= 1e9 ? (cap/1e9).toFixed(0)+'B' : (cap/1e6).toFixed(0)+'M') : '';
+  const volStr = volume ? (volume >= 1e9 ? (volume/1e9).toFixed(1)+'B' : volume >= 1e6 ? (volume/1e6).toFixed(0)+'M' : (volume/1e3).toFixed(0)+'K') : '---';
+  const capStr = cap ? (cap >= 1e12 ? (cap/1e12).toFixed(1)+'T' : cap >= 1e9 ? (cap/1e9).toFixed(0)+'B' : (cap/1e6).toFixed(0)+'M') : '---';
   
   return (
     <Box>
-      <Text color={selected ? theme.accent : theme.primary} bold={selected}>{selected ? '▶ ' : '  '}{watched ? '★' : ' '}</Text>
-      <Text color={selected ? theme.accent : theme.primary} bold={selected}>{name.padEnd(5)}</Text>
-      <Text color="white" dimColor={!selected}>{('$' + priceStr).padStart(11)}</Text>
-      <Text color={color}> {arrow}{Math.abs(pctChange).toFixed(2).padStart(5)}%</Text>
-      <Text color={theme.secondary}> {volStr.padStart(5)} {capStr.padStart(5)}</Text>
+      <Text color={selected ? theme.accent : theme.primary} bold={selected}>{selected ? '▶' : ' '}{watched ? '★' : ' '}</Text>
+      <Text color={selected ? theme.accent : theme.primary} bold={selected}>{name.padEnd(6)}</Text>
+      <Text color="white" dimColor={!selected}>{('$' + priceStr).padStart(12)}</Text>
+      <Text color={color}>{(arrow + Math.abs(pctChange).toFixed(2) + '%').padStart(8)}</Text>
+      <Text color={theme.secondary}>{volStr.padStart(6)}</Text>
+      <Text color={theme.secondary}>{capStr.padStart(6)}</Text>
     </Box>
   );
 }
@@ -280,7 +273,7 @@ function App() {
   const [portfolioHistory, setPortfolioHistory] = useState(() => loadJson(PORTFOLIO_HISTORY_FILE, []));
   const [searchQuery, setSearchQuery] = useState(null);
   const [interval, setIntervalIdx] = useState(2);
-  const [chartType, setChartType] = useState('candle');
+  const [chartType, setChartType] = useState('line');
   const [candles, setCandles] = useState([]);
   const [allCandles, setAllCandles] = useState({});
   const [stockCandles, setStockCandles] = useState([]);
