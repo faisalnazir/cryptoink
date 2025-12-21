@@ -74,7 +74,7 @@ class ErrorBoundary extends Component {
   }
 }
 
-function LineChart({ data, height = 12, logScale = false, theme }) {
+function LineChart({ data, height = 12, logScale = false, theme, fmt }) {
   const { columns = 80 } = process.stdout;
   if (data.length < 2) return <Text color={theme.secondary}><Spinner type="dots" /> Loading chart...</Text>;
   const availableWidth = Math.max(40, columns - 20);
@@ -97,7 +97,7 @@ function LineChart({ data, height = 12, logScale = false, theme }) {
     max: sMax + padding,
     format: x => {
       const v = logScale ? Math.pow(10, x) : x;
-      return (v >= 1000 ? `$${(v/1000).toFixed(1)}k` : v >= 1 ? `$${v.toFixed(1)}` : `$${v.toFixed(4)}`).padStart(10);
+      return fmt(v, true).padStart(10);
     }
   });
   
@@ -105,13 +105,9 @@ function LineChart({ data, height = 12, logScale = false, theme }) {
   const max = Math.max(...data);
   const current = data[data.length - 1];
   const lines = chart.split('\n');
-  const chartWidth = lines[0]?.length - 11 || 0;
   
   // Gradient colors from top (green/cyan) to bottom (magenta/pink)
   const gradientColors = ['#00ff88', '#00ffcc', '#00ffff', '#00ccff', '#0088ff', '#0044ff', '#4400ff', '#8800ff', '#cc00ff', '#ff00cc'];
-  
-  // Format current price label
-  const fmtCurrent = current >= 1000 ? `$${(current/1000).toFixed(1)}k` : current >= 1 ? `$${current.toFixed(0)}` : `$${current.toFixed(4)}`;
   
   return (
     <Box flexDirection="column">
@@ -119,23 +115,22 @@ function LineChart({ data, height = 12, logScale = false, theme }) {
         const label = line.slice(0, 11);
         const chartPart = line.slice(11);
         const colorIdx = Math.min(Math.floor((i / lines.length) * gradientColors.length), gradientColors.length - 1);
-        // Add current price label at the end of the line closest to current value
         const yPos = Math.floor((1 - (current - min) / (max - min || 1)) * (lines.length - 1));
         const showLabel = i === yPos;
         return (
           <Text key={i}>
             <Text color={theme.secondary}>{label}</Text>
             <Text color={gradientColors[colorIdx]}>{chartPart}</Text>
-            {showLabel && <Text color={theme.accent} bold> ◀ {fmtCurrent}</Text>}
+            {showLabel && <Text color={theme.accent} bold> ◀ {fmt(current)}</Text>}
           </Text>
         );
       })}
-      <Text color={theme.accent}>  ▸ Low: ${min.toLocaleString()} │ High: ${max.toLocaleString()} │ Now: {fmtCurrent} │ {samples.length} pts {logScale ? '◉ LOG' : '○ LIN'}</Text>
+      <Text color={theme.accent}>  ▸ Low: {fmt(min)} │ High: {fmt(max)} │ Now: {fmt(current)} │ {samples.length} pts {logScale ? '◉ LOG' : '○ LIN'}</Text>
     </Box>
   );
 }
 
-function CandlestickChart({ candles, height = 12, logScale = false, theme }) {
+function CandlestickChart({ candles, height = 12, logScale = false, theme, fmt }) {
   const { columns = 80 } = process.stdout;
   const chartHeight = height;
   if (!candles.length) return <Text color={theme.secondary}><Spinner type="dots" /> Loading chart...</Text>;
@@ -177,14 +172,13 @@ function CandlestickChart({ candles, height = 12, logScale = false, theme }) {
     }
   }
   
-  const formatPrice = v => v >= 1000 ? `$${(v/1000).toFixed(1)}k` : v >= 1 ? `$${v.toFixed(1)}` : `$${v.toFixed(4)}`;
   const realMin = invTransform(min), realMax = invTransform(max);
   
   return (
     <Box flexDirection="column">
       {lines.reverse().map((row, i) => {
         const yVal = invTransform(max - (i / (chartHeight - 1)) * range);
-        const label = formatPrice(yVal).padStart(axisWidth);
+        const label = fmt(yVal, true).padStart(axisWidth);
         return (
           <Text key={i}>
             <Text color={theme.secondary}>{label}</Text><Text color={theme.primary}>│</Text>
@@ -195,12 +189,12 @@ function CandlestickChart({ candles, height = 12, logScale = false, theme }) {
         );
       })}
       <Text color={theme.secondary}>{' '.repeat(axisWidth)}<Text color={theme.primary}>└{'─'.repeat(data.length)}</Text></Text>
-      <Text color={theme.accent}>  ▸ Low: ${realMin.toLocaleString()} │ High: ${realMax.toLocaleString()} │ {data.length} candles {logScale ? '◉ LOG' : '○ LIN'}</Text>
+      <Text color={theme.accent}>  ▸ Low: {fmt(realMin)} │ High: {fmt(realMax)} │ {data.length} candles {logScale ? '◉ LOG' : '○ LIN'}</Text>
     </Box>
   );
 }
 
-function StockRow({ symbol, data, theme, selected, tfChange, loading }) {
+function StockRow({ symbol, data, theme, selected, tfChange, loading, fmt }) {
   if (!data) {
     return (
       <Text color={theme.secondary}>
@@ -220,18 +214,17 @@ function StockRow({ symbol, data, theme, selected, tfChange, loading }) {
       <Text color={selected ? theme.accent : theme.primary} bold={selected}>{selected ? '▶' : ' '}</Text>
       <Text color={stateColor}>{stateIcon}</Text>
       <Text color={selected ? theme.accent : theme.primary} bold={selected}>{symbol.padEnd(5)}</Text>
-      <Text color="white">{('$' + price.toFixed(2)).padStart(10)}</Text>
+      <Text color="white">{fmt(price).padStart(10)}</Text>
       <Text color={color}>{(arrow + Math.abs(pct).toFixed(2) + '%').padStart(8)}</Text>
     </Box>
   );
 }
 
-function PriceRow({ symbol, price, selected, theme, change, volume, cap, watched }) {
+function PriceRow({ symbol, price, selected, theme, change, volume, cap, watched, fmt }) {
   const name = symbol.replace('USDT', '');
   const pctChange = change || 0;
   const arrow = pctChange >= 0 ? '▲' : '▼';
   const color = pctChange >= 0 ? theme.bull : theme.bear;
-  const priceStr = price < 0.01 ? price.toFixed(6) : price < 1 ? price.toFixed(4) : price.toFixed(2);
   const volStr = volume ? (volume >= 1e9 ? (volume/1e9).toFixed(1)+'B' : volume >= 1e6 ? (volume/1e6).toFixed(0)+'M' : (volume/1e3).toFixed(0)+'K') : '---';
   const capStr = cap ? (cap >= 1e12 ? (cap/1e12).toFixed(1)+'T' : cap >= 1e9 ? (cap/1e9).toFixed(0)+'B' : (cap/1e6).toFixed(0)+'M') : '---';
   
@@ -239,7 +232,7 @@ function PriceRow({ symbol, price, selected, theme, change, volume, cap, watched
     <Box>
       <Text color={selected ? theme.accent : theme.primary} bold={selected}>{selected ? '▶' : ' '}{watched ? '★' : ' '}</Text>
       <Text color={selected ? theme.accent : theme.primary} bold={selected}>{name.padEnd(6)}</Text>
-      <Text color="white" dimColor={!selected}>{('$' + priceStr).padStart(12)}</Text>
+      <Text color="white" dimColor={!selected}>{fmt(price).padStart(12)}</Text>
       <Text color={color}>{(arrow + Math.abs(pctChange).toFixed(2) + '%').padStart(8)}</Text>
       <Text color={theme.secondary}>{volStr.padStart(6)}</Text>
       <Text color={theme.secondary}>{capStr.padStart(6)}</Text>
@@ -247,13 +240,42 @@ function PriceRow({ symbol, price, selected, theme, change, volume, cap, watched
   );
 }
 
-function StatusBar({ theme, loading, fearGreed, btcDominance, alertMsg, searchQuery, currency }) {
+function HelpScreen({ theme }) {
+  return (
+    <Box flexDirection="column" borderStyle="round" borderColor={theme.accent} paddingX={2} paddingY={1}>
+      <Text color={theme.accent} bold>━━ CRYPTOINK HELP ━━</Text>
+      <Text> </Text>
+      <Text color={theme.primary}>Navigation</Text>
+      <Text color={theme.secondary}>  ↑↓    Navigate list       ←→    Change timeframe</Text>
+      <Text color={theme.secondary}>  Tab   Switch view         /     Search</Text>
+      <Text> </Text>
+      <Text color={theme.primary}>Portfolio</Text>
+      <Text color={theme.secondary}>  P     Add holding         B     Set buy price</Text>
+      <Text color={theme.secondary}>  A     Set alert           V     View alerts</Text>
+      <Text color={theme.secondary}>  W     Toggle watchlist    X     Filter watchlist</Text>
+      <Text> </Text>
+      <Text color={theme.primary}>Display</Text>
+      <Text color={theme.secondary}>  C     Chart type          L     Log scale</Text>
+      <Text color={theme.secondary}>  S     Sort mode           T     Theme</Text>
+      <Text color={theme.secondary}>  F     Fullscreen          M     Minimal mode</Text>
+      <Text color={theme.secondary}>  G     Currency (USD/GBP/BTC)</Text>
+      <Text> </Text>
+      <Text color={theme.primary}>Other</Text>
+      <Text color={theme.secondary}>  U     Update app          Q     Quit</Text>
+      <Text> </Text>
+      <Text dimColor>Press H or Esc to close</Text>
+    </Box>
+  );
+}
+
+function StatusBar({ theme, loading, fearGreed, btcDominance, alertMsg, searchQuery, currency, watchlistOnly }) {
   const time = new Date().toLocaleTimeString();
   const fgColor = fearGreed > 60 ? theme.bull : fearGreed < 40 ? theme.bear : theme.accent;
   return (
     <Box justifyContent="space-between" paddingX={1} width="100%">
       <Box>
         {loading ? <Text color={theme.secondary}><Spinner type="dots" /> Updating</Text> : <Text color={theme.bull}>● Live</Text>}
+        {watchlistOnly && <Text color={theme.accent}> │ ★ Watchlist</Text>}
         {fearGreed > 0 && <Text color={fgColor}> │ F&G: {fearGreed}</Text>}
         {btcDominance > 0 && <Text color={theme.secondary}> │ BTC.D: {btcDominance.toFixed(1)}%</Text>}
         <Text color={theme.accent}> │ {currency}</Text>
@@ -261,7 +283,7 @@ function StatusBar({ theme, loading, fearGreed, btcDominance, alertMsg, searchQu
         {searchQuery !== null && <Text color={theme.accent} bold> │ /{searchQuery}_</Text>}
       </Box>
       <Text color={theme.secondary}>
-        <Text color={theme.accent}>G</Text>:{currency} <Text color={theme.accent}>M</Text>:Mini <Text color={theme.accent}>Tab</Text>View <Text color={theme.accent}>/</Text>Search <Text color={theme.accent}>Q</Text>Quit
+        <Text color={theme.accent}>H</Text>:Help <Text color={theme.accent}>X</Text>:★ <Text color={theme.accent}>M</Text>:Mini <Text color={theme.accent}>/</Text>Search <Text color={theme.accent}>Q</Text>Quit
       </Text>
       <Text color={theme.secondary}>⏱ {time}</Text>
     </Box>
@@ -314,9 +336,11 @@ function App() {
   const [marketCaps, setMarketCaps] = useState({});
   const [sortBy, setSortBy] = useState('rank'); // rank, price, change, volume, cap
   const [watchlist, setWatchlist] = useState(() => loadJson(WATCHLIST_FILE, []));
+  const [watchlistOnly, setWatchlistOnly] = useState(false);
   const [error, setError] = useState(null);
   const [, forceUpdate] = useState(0);
   const [fullscreenChart, setFullscreenChart] = useState(false);
+  const [showHelp, setShowHelp] = useState(false);
 
   // Handle terminal resize
   useEffect(() => {
@@ -343,17 +367,10 @@ function App() {
   };
 
   useInput((input, key) => {
-    // Global keys that work in any mode
-    if (input === 'q') process.exit(0);
-    if (input === 'm') setMinimalMode(m => (m + 1) % 4);
-    if (input === 'g') setCurrency(c => c === 'USD' ? 'GBP' : c === 'GBP' ? 'BTC' : 'USD');
-    if (input === 'v') {
-      const alertList = alerts.length > 0 
-        ? alerts.map(a => `${a.symbol} @ $${a.target}`).join(' │ ')
-        : 'No alerts set';
-      setAlertMsg(`📋 Alerts: ${alertList}`);
-      setTimeout(() => setAlertMsg(null), 5000);
-    }
+    // Quit always works
+    if (input === 'q' && searchQuery === null) process.exit(0);
+    if (input === 'h' || key.escape) { setShowHelp(h => input === 'h' ? !h : false); if (input === 'h') return; }
+    if (showHelp) return;
     
     if (editMode) {
       if (key.return) {
@@ -427,6 +444,16 @@ function App() {
       setSearchQuery('');
       return;
     }
+    // Keys that don't work during search
+    if (input === 'm') setMinimalMode(m => (m + 1) % 4);
+    if (input === 'g') setCurrency(c => c === 'USD' ? 'GBP' : c === 'GBP' ? 'BTC' : 'USD');
+    if (input === 'v') {
+      const alertList = alerts.length > 0 
+        ? alerts.map(a => `${a.symbol} @ $${a.target}`).join(' │ ')
+        : 'No alerts set';
+      setAlertMsg(`📋 Alerts: ${alertList}`);
+      setTimeout(() => setAlertMsg(null), 5000);
+    }
     if (key.tab) {
       const types = ['crypto', 'stock', 'portfolio'];
       const idx = types.indexOf(selectedType);
@@ -472,6 +499,7 @@ function App() {
       setWatchlist(newList);
       saveJson(WATCHLIST_FILE, newList);
     }
+    if (input === 'x') setWatchlistOnly(w => !w);
     if (input === 'f') setFullscreenChart(f => !f);
     if (input === 'u') {
       const { execSync, spawnSync } = require('child_process');
@@ -761,7 +789,7 @@ function App() {
     volume: (a, b) => (volumes[b] || 0) - (volumes[a] || 0),
     cap: (a, b) => (marketCaps[b] || 0) - (marketCaps[a] || 0),
   };
-  const sorted = TOP_50.filter(s => prices[s]).sort(sortFn[sortBy]);
+  const sorted = TOP_50.filter(s => prices[s] && (!watchlistOnly || watchlist.includes(s.replace('USDT', '')))).sort(sortFn[sortBy]);
   const currentPrice = selectedType === 'crypto' ? prices[selected] : stocks[selected]?.price;
   const chartData = selectedType === 'crypto' ? candles : selectedType === 'stock' ? stockCandles : portfolioHistory.map(p => ({ o: p.v, h: p.v, l: p.v, c: p.v }));
   const priceChange = chartData.length > 1 ? ((chartData[chartData.length-1].c - chartData[0].o) / chartData[0].o * 100) : 0;
@@ -780,7 +808,7 @@ function App() {
           <Box flexDirection="column" borderStyle="round" borderColor={theme.accent} paddingX={1} flexGrow={1}>
             <Box justifyContent="space-between">
               <Text color={theme.accent} bold>━━ PORTFOLIO ━━</Text>
-              <Text color={theme.primary} bold>Total: ${portfolioTotal.toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2})}</Text>
+              <Text color={theme.primary} bold>Total: {fmtPrice(portfolioTotal)}</Text>
               <Text color={priceChange >= 0 ? theme.bull : theme.bear}>{priceChange >= 0 ? '▲' : '▼'} {Math.abs(priceChange).toFixed(2)}%</Text>
             </Box>
             <Box marginTop={1}>
@@ -816,13 +844,22 @@ function App() {
             </Box>
           </Box>
           {calcPortfolioHistory.length > 1 
-            ? <LineChart data={calcPortfolioHistory.map(p => p.v)} height={chartHeight} logScale={logScale} theme={theme} />
+            ? <LineChart data={calcPortfolioHistory.map(p => p.v)} height={chartHeight} logScale={logScale} theme={theme} fmt={fmtPrice} />
             : <Text color={theme.secondary}><Spinner type="dots" /> Loading historical data...</Text>
           }
         </Box>
         <Box borderStyle="single" borderColor={theme.secondary} width="100%">
-          <StatusBar theme={theme} loading={loading} fearGreed={fearGreed} btcDominance={btcDominance} alertMsg={alertMsg} searchQuery={searchQuery} currency={currency} />
+          <StatusBar theme={theme} loading={loading} fearGreed={fearGreed} btcDominance={btcDominance} alertMsg={alertMsg} searchQuery={searchQuery} currency={currency} watchlistOnly={watchlistOnly} />
         </Box>
+      </Box>
+    );
+  }
+
+  // Help screen
+  if (showHelp) {
+    return (
+      <Box flexDirection="column" alignItems="center" justifyContent="center" width="100%" height={process.stdout.rows || 40}>
+        <HelpScreen theme={theme} />
       </Box>
     );
   }
@@ -837,7 +874,7 @@ function App() {
             <Box>
               <Text color={theme.accent} bold> {chartType === 'candle' ? '📊' : '📈'} </Text>
               <Text color={theme.primary} bold>{displaySymbol}</Text>
-              {currentPrice && <Text color="white" bold> ${currentPrice.toLocaleString()} </Text>}
+              {currentPrice && <Text color="white" bold> {fmtPrice(currentPrice)} </Text>}
               <Text color={priceChange >= 0 ? theme.bull : theme.bear} bold>
                 {priceChange >= 0 ? '▲' : '▼'} {Math.abs(priceChange).toFixed(2)}%
               </Text>
@@ -850,8 +887,8 @@ function App() {
             <Text dimColor>F to exit</Text>
           </Box>
           {chartType === 'candle' 
-            ? <CandlestickChart candles={chartData} height={fullHeight} logScale={logScale} theme={theme} />
-            : <LineChart data={chartData.map(c => c.c)} height={fullHeight} logScale={logScale} theme={theme} />
+            ? <CandlestickChart candles={chartData} height={fullHeight} logScale={logScale} theme={theme} fmt={fmtPrice} />
+            : <LineChart data={chartData.map(c => c.c)} height={fullHeight} logScale={logScale} theme={theme} fmt={fmtPrice} />
           }
         </Box>
       </Box>
@@ -896,7 +933,7 @@ function App() {
         </Box>
         {showChart && (
           <Box flexDirection="column" borderStyle="round" borderColor={theme.secondary} paddingX={1} flexGrow={1}>
-            <LineChart data={chartData.map(c => c.c)} height={chartH} logScale={logScale} theme={theme} />
+            <LineChart data={chartData.map(c => c.c)} height={chartH} logScale={logScale} theme={theme} fmt={fmtPrice} />
           </Box>
         )}
         <Text color={theme.secondary} dimColor> M:Next │ G:{currency} │ ←→:Time │ Q:Quit</Text>
@@ -922,15 +959,15 @@ function App() {
           </Box>
           {isNarrow ? (
             <Box flexDirection="column">
-              {sorted.slice(0, listHeight - 3).map(sym => <PriceRow key={sym} symbol={sym} price={prices[sym]} selected={selected === sym} theme={theme} change={allCandles[sym]} volume={volumes[sym]} cap={marketCaps[sym]} watched={watchlist.includes(sym.replace('USDT',''))} />)}
+              {sorted.slice(0, listHeight - 3).map(sym => <PriceRow key={sym} symbol={sym} price={prices[sym]} selected={selected === sym} theme={theme} change={allCandles[sym]} volume={volumes[sym]} cap={marketCaps[sym]} watched={watchlist.includes(sym.replace('USDT',''))} fmt={fmtPrice} />)}
             </Box>
           ) : (
             <Box>
               <Box flexDirection="column" marginRight={1}>
-                {col1.map(sym => <PriceRow key={sym} symbol={sym} price={prices[sym]} selected={selected === sym} theme={theme} change={allCandles[sym]} volume={volumes[sym]} cap={marketCaps[sym]} watched={watchlist.includes(sym.replace('USDT',''))} />)}
+                {col1.map(sym => <PriceRow key={sym} symbol={sym} price={prices[sym]} selected={selected === sym} theme={theme} change={allCandles[sym]} volume={volumes[sym]} cap={marketCaps[sym]} watched={watchlist.includes(sym.replace('USDT',''))} fmt={fmtPrice} />)}
               </Box>
               <Box flexDirection="column">
-                {col2.map(sym => <PriceRow key={sym} symbol={sym} price={prices[sym]} selected={selected === sym} theme={theme} change={allCandles[sym]} volume={volumes[sym]} cap={marketCaps[sym]} watched={watchlist.includes(sym.replace('USDT',''))} />)}
+                {col2.map(sym => <PriceRow key={sym} symbol={sym} price={prices[sym]} selected={selected === sym} theme={theme} change={allCandles[sym]} volume={volumes[sym]} cap={marketCaps[sym]} watched={watchlist.includes(sym.replace('USDT',''))} fmt={fmtPrice} />)}
               </Box>
             </Box>
           )}
@@ -958,17 +995,17 @@ function App() {
             </>
           ) : isNarrow ? (
             <Box flexDirection="column">
-              {ALL_STOCKS.slice(0, listHeight - 3).map(sym => <StockRow key={sym} symbol={sym} data={stocks[sym]} theme={theme} selected={selectedType === 'stock' && selected === sym} tfChange={selected === sym ? priceChange : undefined} loading={loading} />)}
+              {(watchlistOnly ? ALL_STOCKS.filter(s => watchlist.includes(s)) : ALL_STOCKS).slice(0, listHeight - 3).map(sym => <StockRow key={sym} symbol={sym} data={stocks[sym]} theme={theme} selected={selectedType === 'stock' && selected === sym} tfChange={selected === sym ? priceChange : undefined} loading={loading} fmt={fmtPrice} />)}
             </Box>
           ) : (
             <Box>
               <Box flexDirection="column" marginRight={1}>
                 <Text dimColor>━ DAT ━</Text>
-                {DAT_STOCKS.slice(0, Math.floor((listHeight - 3) / 2)).map(sym => <StockRow key={sym} symbol={sym} data={stocks[sym]} theme={theme} selected={selectedType === 'stock' && selected === sym} tfChange={selected === sym ? priceChange : undefined} loading={loading} />)}
+                {(watchlistOnly ? DAT_STOCKS.filter(s => watchlist.includes(s)) : DAT_STOCKS).slice(0, Math.floor((listHeight - 3) / 2)).map(sym => <StockRow key={sym} symbol={sym} data={stocks[sym]} theme={theme} selected={selectedType === 'stock' && selected === sym} tfChange={selected === sym ? priceChange : undefined} loading={loading} fmt={fmtPrice} />)}
               </Box>
               <Box flexDirection="column">
                 <Text dimColor>━ MAG7+AI ━</Text>
-                {[...MAG7_STOCKS, ...AI_STOCKS].slice(0, listHeight - 4).map(sym => <StockRow key={sym} symbol={sym} data={stocks[sym]} theme={theme} selected={selectedType === 'stock' && selected === sym} tfChange={selected === sym ? priceChange : undefined} loading={loading} />)}
+                {(watchlistOnly ? [...MAG7_STOCKS, ...AI_STOCKS].filter(s => watchlist.includes(s)) : [...MAG7_STOCKS, ...AI_STOCKS]).slice(0, listHeight - 4).map(sym => <StockRow key={sym} symbol={sym} data={stocks[sym]} theme={theme} selected={selectedType === 'stock' && selected === sym} tfChange={selected === sym ? priceChange : undefined} loading={loading} fmt={fmtPrice} />)}
               </Box>
             </Box>
           )}
@@ -993,7 +1030,7 @@ function App() {
           <Box>
             <Text color={theme.accent} bold> {chartType === 'candle' ? '📊' : '📈'} </Text>
             <Text color={theme.primary} bold>{displaySymbol}</Text>
-            {currentPrice && <Text color="white" bold> ${currentPrice.toLocaleString()} </Text>}
+            {currentPrice && <Text color="white" bold> {fmtPrice(currentPrice)} </Text>}
             <Text color={priceChange >= 0 ? theme.bull : theme.bear} bold>
               {priceChange >= 0 ? '▲' : '▼'} {Math.abs(priceChange).toFixed(2)}%
             </Text>
@@ -1005,14 +1042,14 @@ function App() {
           </Box>
         </Box>
         {chartType === 'candle' 
-          ? <CandlestickChart candles={chartData} height={chartHeight} logScale={logScale} theme={theme} />
-          : <LineChart data={chartData.map(c => c.c)} height={chartHeight} logScale={logScale} theme={theme} />
+          ? <CandlestickChart candles={chartData} height={chartHeight} logScale={logScale} theme={theme} fmt={fmtPrice} />
+          : <LineChart data={chartData.map(c => c.c)} height={chartHeight} logScale={logScale} theme={theme} fmt={fmtPrice} />
         }
       </Box>
 
       {/* Status Bar */}
       <Box borderStyle="single" borderColor={theme.secondary} width="100%">
-        <StatusBar theme={theme} loading={loading} fearGreed={fearGreed} btcDominance={btcDominance} alertMsg={alertMsg} searchQuery={searchQuery} currency={currency} />
+        <StatusBar theme={theme} loading={loading} fearGreed={fearGreed} btcDominance={btcDominance} alertMsg={alertMsg} searchQuery={searchQuery} currency={currency} watchlistOnly={watchlistOnly} />
       </Box>
     </Box>
   );
