@@ -93,6 +93,9 @@ bun build src/cli.jsx --compile --outfile cryptoink
 | `A` | Set price alert |
 | `V` | View active alerts |
 | `W` | Toggle watchlist ⭐ |
+| `X` | Filter to watchlist only |
+| `+` | Add custom crypto/stock |
+| `-` | Remove custom asset |
 | `U` | Update to latest version |
 
 ### Display
@@ -104,6 +107,8 @@ bun build src/cli.jsx --compile --outfile cryptoink
 | `T` | Change theme |
 | `F` | Fullscreen chart |
 | `M` | Cycle minimal mode |
+| `G` | Cycle currency (USD/GBP/BTC) |
+| `H` | Show help |
 | `Q` | Quit |
 
 ## 🔄 Update
@@ -126,7 +131,8 @@ Data is stored in `~/.cryptoink/`:
 ├── portfolio.json      # Your holdings
 ├── portfolio_history.json  # Daily value snapshots
 ├── alerts.json         # Price alerts
-└── watchlist.json      # Starred assets
+├── watchlist.json      # Starred assets
+└── custom_assets.json  # Custom cryptos/stocks
 ```
 
 ### Portfolio Format
