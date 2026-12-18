@@ -1,4 +1,4 @@
-import React, { useState, useEffect, Component, useCallback, memo } from 'react';
+import React, { useState, useEffect, Component, useCallback, useMemo, useRef, memo } from 'react';
 import { render, Text, Box, useInput } from 'ink';
 import { WebSocket as WsClient } from 'ws';
 import Spinner from 'ink-spinner';
@@ -7,9 +7,13 @@ import asciichart from 'asciichart';
 const WebSocket = global.WebSocket || WsClient;
 
 import YahooFinance from 'yahoo-finance2';
-import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'fs';
-import { homedir } from 'os';
+import { mkdirSync } from 'fs';
 import { join } from 'path';
+import {
+  TOP_25, DAT_STOCKS, MAG7_STOCKS, AI_STOCKS, ALL_STOCKS,
+  CONFIG_DIR, PORTFOLIO_FILE, PORTFOLIO_HISTORY_FILE, WATCHLIST_FILE,
+  ALERTS_FILE, CUSTOM_ASSETS_FILE, UI_STATE_FILE, loadJson, saveJson,
+} from './constants.js';
 
 const yahooFinance = new YahooFinance({ suppressNotices: ['yahooSurvey'] });
 
@@ -225,17 +229,6 @@ const STOCK_ICONS = {
   HIVE: '🐝', CIFR: '🔐', BTBT: '₿', SMLR: '☀', BTDR: '₿', XXI: '㉑',
 };
 
-const TOP_25 = [
-  'BTCUSDT', 'ETHUSDT', 'BNBUSDT', 'XRPUSDT', 'SOLUSDT', 'ADAUSDT', 'DOGEUSDT', 'TRXUSDT', 'AVAXUSDT', 'LINKUSDT',
-  'DOTUSDT', 'MATICUSDT', 'SHIBUSDT', 'LTCUSDT', 'BCHUSDT', 'ATOMUSDT', 'UNIUSDT', 'XLMUSDT', 'ETCUSDT', 'NEARUSDT',
-  'ICPUSDT', 'APTUSDT', 'FILUSDT', 'ARBUSDT', 'OPUSDT'
-];
-
-const DAT_STOCKS = ['MSTR', 'COIN', 'MARA', 'RIOT', 'CLSK', 'HUT', 'BITF', 'HIVE', 'CIFR', 'BTBT', 'SMLR', 'BTDR', 'XXI'];
-const MAG7_STOCKS = ['AAPL', 'MSFT', 'GOOGL', 'AMZN', 'NVDA', 'META', 'TSLA', 'IBM'];
-const AI_STOCKS = ['PLTR', 'AI', 'SNOW', 'PATH', 'DDOG', 'MDB', 'NET', 'CRWD'];
-const ALL_STOCKS = [...DAT_STOCKS, ...MAG7_STOCKS, ...AI_STOCKS];
-
 const INTERVALS = [
   { key: '1h', label: '1H', api: '1h', limit: 500 },
   { key: '4h', label: '4H', api: '4h', limit: 500 },
@@ -250,17 +243,6 @@ const THEMES = {
   sunset: { primary: '#ff6b6b', secondary: '#feca57', accent: '#ff9ff3', bull: '#1dd1a1', bear: '#ee5a24', bg: '#2d3436' },
   ocean: { primary: '#74b9ff', secondary: '#0984e3', accent: '#81ecec', bull: '#00cec9', bear: '#d63031', bg: '#2d3436' },
 };
-
-const CONFIG_DIR = join(process.env.XDG_CONFIG_HOME || homedir(), process.env.XDG_CONFIG_HOME ? 'cryptoink' : '.cryptoink');
-const PORTFOLIO_FILE = join(CONFIG_DIR, 'portfolio.json');
-const PORTFOLIO_HISTORY_FILE = join(CONFIG_DIR, 'portfolio_history.json');
-const WATCHLIST_FILE = join(CONFIG_DIR, 'watchlist.json');
-const ALERTS_FILE = join(CONFIG_DIR, 'alerts.json');
-const CUSTOM_ASSETS_FILE = join(CONFIG_DIR, 'custom_assets.json');
-const UI_STATE_FILE = join(CONFIG_DIR, 'ui_state.json');
-
-const loadJson = (file, def = {}) => { try { return existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : def; } catch { return def; } };
-const saveJson = (file, data) => { mkdirSync(CONFIG_DIR, { recursive: true }); writeFileSync(file, JSON.stringify(data, null, 2)); };
 
 // Error boundary for graceful error handling
 class ErrorBoundary extends Component {
@@ -397,9 +379,11 @@ const CandlestickChart = memo(function CandlestickChart({ candles, height = 12, 
 const StockRow = memo(function StockRow({ symbol, data, theme, selected, tfChange, loading, fmt }) {
   if (!data) {
     return (
-      <Text color={theme.secondary}>
-        {selected ? '▶' : ' '}{loading ? <Spinner type="dots" /> : '○'} {symbol.padEnd(5)}{'---'.padStart(10)}{'---'.padStart(8)}
-      </Text>
+      <Box>
+        <Text color={theme.secondary}>{selected ? '▶' : ' '}</Text>
+        <Text color={theme.secondary}>{loading ? <Spinner type="dots" /> : '○'}</Text>
+        <Text color={theme.secondary}>{symbol.padEnd(5)}{'---'.padStart(10)}{'---'.padStart(8)}</Text>
+      </Box>
     );
   }
   const { price, changePercent, marketState } = data;
@@ -492,7 +476,9 @@ function StatusBar({ theme, loading, fearGreed, btcDominance, alertMsg, searchQu
         {searchQuery !== null && <Text color={theme.accent} bold> │ /{searchQuery}_</Text>}
       </Box>
       <Text color={theme.secondary}>
-        <Text color={theme.accent}>H</Text>:Help <Text color={theme.accent}>X</Text>:★ <Text color={theme.accent}>M</Text>:Mini <Text color={theme.accent}>/</Text>Search <Text color={theme.accent}>Q</Text>Quit
+        {(process.stdout.columns || 80) >= 110
+          ? <><Text color={theme.accent}>H</Text>:Help <Text color={theme.accent}>X</Text>:★ <Text color={theme.accent}>M</Text>:Mini <Text color={theme.accent}>/</Text>:Search <Text color={theme.accent}>Q</Text>:Quit</>
+          : <><Text color={theme.accent}>H</Text>:Help <Text color={theme.accent}>Q</Text>:Quit</>}
       </Text>
       <Text color={theme.secondary}>⏱ {time}</Text>
     </Box>
@@ -649,10 +635,19 @@ function App({ realtime = false }) {
   const [selectedNewsIndex, setSelectedNewsIndex] = useState(0);
   const [correlationSymbols, setCorrelationSymbols] = useState(['BTC', 'ETH', 'SOL', 'BNB', 'XRP']);
 
-  // Save UI State
+  // Save UI State — debounced so arrow-key navigation doesn't hit the disk per keypress,
+  // with a synchronous flush on exit so the last change isn't lost
+  const uiStateRef = useRef(null);
+  uiStateRef.current = { selected, selectedType, interval, themeIdx, currency };
   useEffect(() => {
-    saveJson(UI_STATE_FILE, { selected, selectedType, interval, themeIdx, currency });
+    const id = setTimeout(() => saveJson(UI_STATE_FILE, uiStateRef.current), 1000);
+    return () => clearTimeout(id);
   }, [selected, selectedType, interval, themeIdx, currency]);
+  useEffect(() => {
+    const flush = () => { try { saveJson(UI_STATE_FILE, uiStateRef.current); } catch {} };
+    process.on('exit', flush);
+    return () => process.off('exit', flush);
+  }, []);
 
   // Handle terminal resize
   useEffect(() => {
@@ -680,9 +675,9 @@ function App({ realtime = false }) {
 
   const isNarrow = (process.stdout.columns || 80) < 135;
 
-  // Dynamic lists including custom assets
-  const allCryptos = [...TOP_25, ...customAssets.cryptos.map(c => c.toUpperCase() + 'USDT')];
-  const allStocks = [...ALL_STOCKS, ...customAssets.stocks.map(s => s.toUpperCase())];
+  // Dynamic lists including custom assets — also the fetch/subscribe lists
+  const allCryptos = useMemo(() => [...TOP_25, ...customAssets.cryptos.map(c => c.toUpperCase() + 'USDT')], [customAssets]);
+  const allStocks = useMemo(() => [...ALL_STOCKS, ...customAssets.stocks.map(s => s.toUpperCase())], [customAssets]);
 
   const themeNames = Object.keys(THEMES);
   const theme = THEMES[themeNames[themeIdx]];
@@ -697,8 +692,10 @@ function App({ realtime = false }) {
     const val = currency === 'GBP' ? usd * gbpRate : usd;
     const sym = currency === 'GBP' ? '£' : '$';
     if (short) return val >= 1e6 ? (val/1e6).toFixed(1)+'M' : val >= 1e3 ? (val/1e3).toFixed(1)+'K' : val.toFixed(0);
-    return sym + val.toLocaleString(undefined, { maximumFractionDigits: val >= 100 ? 0 : 2 });
-  }, [currency, gbpRate, btcPrice]);
+    const opts = val >= 100 ? { maximumFractionDigits: 0 } : val >= 1 ? { maximumFractionDigits: 2 }
+      : val >= 0.01 ? { maximumFractionDigits: 4 } : { maximumSignificantDigits: 2 };
+    return sym + val.toLocaleString(undefined, opts);
+  }, [currency, gbpRate, currency === 'BTC' ? btcPrice : 0]);
 
   useInput((input, key) => {
     // Quit always works
@@ -1059,10 +1056,6 @@ function App({ realtime = false }) {
     fetchPortfolioHistory();
   }, [selectedType, portfolio, interval]);
 
-  // Compute full crypto list for fetching
-  const fetchCryptos = [...TOP_25, ...customAssets.cryptos.map(c => c.toUpperCase() + 'USDT')];
-  const fetchStocks = [...ALL_STOCKS, ...customAssets.stocks.map(s => s.toUpperCase())];
-
   useEffect(() => {
     if (realtime) {
       let ws;
@@ -1077,7 +1070,7 @@ function App({ realtime = false }) {
                 const next = { ...prev };
                 let changed = false;
                 data.forEach(t => {
-                  if (fetchCryptos.includes(t.s)) {
+                  if (allCryptos.includes(t.s)) {
                     next[t.s] = parseFloat(t.c);
                     changed = true;
                   }
@@ -1101,7 +1094,7 @@ function App({ realtime = false }) {
           const res = await fetch('https://api.binance.com/api/v3/ticker/price');
           const data = await res.json();
           const filtered = Object.fromEntries(
-            data.filter(t => fetchCryptos.includes(t.symbol)).map(t => [t.symbol, parseFloat(t.price)])
+            data.filter(t => allCryptos.includes(t.symbol)).map(t => [t.symbol, parseFloat(t.price)])
           );
           setPrices(filtered);
           setLoading(false);
@@ -1125,7 +1118,7 @@ function App({ realtime = false }) {
         const btcVol = domData.find(t => t.symbol === 'BTCUSDT')?.quoteVolume || 0;
         const totalVol = domData.filter(t => t.symbol.endsWith('USDT')).reduce((a, t) => a + parseFloat(t.quoteVolume || 0), 0);
         if (totalVol > 0) setBtcDominance((parseFloat(btcVol) / totalVol) * 100);
-        const vols = Object.fromEntries(domData.filter(t => fetchCryptos.includes(t.symbol)).map(t => [t.symbol, parseFloat(t.quoteVolume)]));
+        const vols = Object.fromEntries(domData.filter(t => allCryptos.includes(t.symbol)).map(t => [t.symbol, parseFloat(t.quoteVolume)]));
         setVolumes(vols);
 
         const cgRes = await fetch('https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&order=market_cap_desc&per_page=100&sparkline=false');
@@ -1150,7 +1143,7 @@ function App({ realtime = false }) {
     const doFetchStocks = async () => {
       try {
         // Batch fetch all stocks at once
-        const quotes = await yahooFinance.quote(fetchStocks);
+        const quotes = await yahooFinance.quote(allStocks);
         const stockData = {};
         const arr = Array.isArray(quotes) ? quotes : [quotes];
         arr.forEach(q => {
@@ -1159,7 +1152,10 @@ function App({ realtime = false }) {
               price: q.regularMarketPrice || q.preMarketPrice || q.postMarketPrice || 0,
               change: q.regularMarketChange || 0,
               changePercent: q.regularMarketChangePercent || 0,
-              marketState: q.marketState || 'CLOSED'
+              marketState: q.marketState || 'CLOSED',
+              name: q.shortName || q.symbol,
+              volume: q.averageDailyVolume3Month || 0,
+              cap: q.marketCap || 0
             };
           }
         });
@@ -1222,7 +1218,7 @@ function App({ realtime = false }) {
       try {
         const { api } = INTERVALS[interval];
         const results = {};
-        await Promise.all(fetchCryptos.map(async (symbol) => {
+        await Promise.all(allCryptos.map(async (symbol) => {
           try {
             const res = await fetch(`https://api.binance.com/api/v3/klines?symbol=${symbol}&interval=${api}&limit=2`);
             const data = await res.json();
@@ -1245,50 +1241,49 @@ function App({ realtime = false }) {
   // NEW FEATURE DATA FETCHING
   // ============================================================================
 
-  // Fetch Gainers/Losers data
+  // Fetch Gainers/Losers data (crypto only — stock gainers derive from the main stocks poll)
   useEffect(() => {
-    if (selectedType !== 'gainers') return;
+    if (selectedType !== 'gainers' || gainersType !== 'crypto') return;
     const fetchGainers = async () => {
       try {
-        if (gainersType === 'crypto') {
-          const orderMap = { '1h': 'percent_change_1h_desc', '24h': 'percent_change_24h_desc', '7d': 'percent_change_7d_desc' };
-          const order = orderMap[gainersTimeframe] || 'percent_change_24h_desc';
-          const res = await fetch(`https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&order=${order}&per_page=50&page=1&sparkline=false&price_change_percentage=1h,24h,7d`);
-          const data = await res.json();
-          setGainersData(Array.isArray(data) ? data.map(c => ({
-            symbol: c.symbol.toUpperCase(),
-            name: c.name,
-            price: c.current_price,
-            change1h: c.price_change_percentage_1h_in_currency || 0,
-            change24h: c.price_change_percentage_24h || 0,
-            change7d: c.price_change_percentage_7d_in_currency || 0,
-            volume: c.total_volume,
-            cap: c.market_cap
-          })) : []);
-        } else {
-          // Stock gainers using Yahoo Finance
-          const quotes = await yahooFinance.quote(ALL_STOCKS);
-          const arr = Array.isArray(quotes) ? quotes : [quotes];
-          const data = arr.filter(q => q?.regularMarketChangePercent !== undefined)
-            .map(q => ({
-              symbol: q.symbol,
-              name: q.shortName || q.symbol,
-              price: q.regularMarketPrice,
-              change1h: 0,
-              change24h: q.regularMarketChangePercent || 0,
-              change7d: 0,
-              volume: q.averageDailyVolume3Month || 0,
-              cap: q.marketCap || 0
-            }))
-            .sort((a, b) => b.change24h - a.change24h);
-          setGainersData(data.slice(0, 50));
-        }
+        const orderMap = { '1h': 'percent_change_1h_desc', '24h': 'percent_change_24h_desc', '7d': 'percent_change_7d_desc' };
+        const order = orderMap[gainersTimeframe] || 'percent_change_24h_desc';
+        const res = await fetch(`https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&order=${order}&per_page=50&page=1&sparkline=false&price_change_percentage=1h,24h,7d`);
+        const data = await res.json();
+        setGainersData(Array.isArray(data) ? data.map(c => ({
+          symbol: c.symbol.toUpperCase(),
+          name: c.name,
+          price: c.current_price,
+          change1h: c.price_change_percentage_1h_in_currency || 0,
+          change24h: c.price_change_percentage_24h || 0,
+          change7d: c.price_change_percentage_7d_in_currency || 0,
+          volume: c.total_volume,
+          cap: c.market_cap
+        })) : []);
       } catch (e) { console.error('Gainers fetch error:', e.message); }
     };
     fetchGainers();
     const id = setInterval(fetchGainers, 60000);
     return () => clearInterval(id);
   }, [selectedType, gainersType, gainersTimeframe]);
+
+  // Stock gainers: sort the quotes the main poll already holds — no extra requests
+  useEffect(() => {
+    if (selectedType !== 'gainers' || gainersType !== 'stock') return;
+    const data = Object.entries(stocks)
+      .map(([symbol, s]) => ({
+        symbol,
+        name: s.name || symbol,
+        price: s.price,
+        change1h: 0,
+        change24h: s.changePercent || 0,
+        change7d: 0,
+        volume: s.volume || 0,
+        cap: s.cap || 0
+      }))
+      .sort((a, b) => b.change24h - a.change24h);
+    setGainersData(data.slice(0, 50));
+  }, [selectedType, gainersType, stocks]);
 
   // Fetch New Listings (Binance new symbols)
   useEffect(() => {
@@ -1482,7 +1477,8 @@ function App({ realtime = false }) {
     chartData = [...chartData.slice(0, -1), last];
   }
 
-  const priceChange = chartData.length > 1 ? ((chartData[chartData.length-1].c - chartData[0].o) / chartData[0].o * 100) : 0;
+  const windowOpen = chartData.length > 1 ? chartData[0].o : 0;
+  const priceChange = windowOpen > 0 ? ((chartData[chartData.length - 1].c - windowOpen) / windowOpen * 100) : 0;
   const displaySymbol = selectedType === 'crypto' ? selected.replace('USDT', '') + '/USDT' : selectedType === 'stock' ? selected : 'Portfolio';
   const portfolioTotal = portfolio.holdings.reduce((a, h) => a + h.amount * (h.isStock ? (stocks[h.symbol]?.price || 0) : (prices[h.symbol + 'USDT'] || 0)), 0);
 
@@ -1860,6 +1856,28 @@ function App({ realtime = false }) {
   const col1 = sorted.slice(0, Math.ceil(visibleCryptos / 2));
   const col2 = sorted.slice(Math.ceil(visibleCryptos / 2), visibleCryptos);
 
+  // Stocks panel: flow the groups into two balanced columns instead of
+  // capping DAT at half-height and letting MAG7+AI overflow
+  const filterWatch = arr => watchlistOnly ? arr.filter(s => watchlist.includes(s)) : arr;
+  const stockGroups = [
+    { label: '━ DAT ━', syms: filterWatch(DAT_STOCKS) },
+    { label: '━ MAG7 ━', syms: filterWatch(MAG7_STOCKS) },
+    { label: '━ AI ━', syms: filterWatch(AI_STOCKS) },
+    { label: '━ CUSTOM ━', syms: filterWatch(customAssets.stocks.map(s => s.toUpperCase())) },
+  ].filter(g => g.syms.length > 0);
+  const stockFlow = stockGroups.flatMap(g => [{ header: g.label }, ...g.syms.map(sym => ({ sym }))]);
+  const stockRowsPerCol = Math.max(1, Math.min(listHeight - 3, Math.ceil(stockFlow.length / 2)));
+  const stockCol1 = stockFlow.slice(0, stockRowsPerCol);
+  const stockCol2 = stockFlow.slice(stockRowsPerCol, stockRowsPerCol * 2);
+  // Don't strand a group header at the bottom of the first column
+  if (stockCol1.length > 1 && stockCol1[stockCol1.length - 1].header && stockCol2.length) {
+    stockCol2.unshift(stockCol1.pop());
+    if (stockCol2.length > stockRowsPerCol) stockCol2.pop();
+  }
+  const renderStockRow = (r, i) => r.header
+    ? <Text key={`${r.header}${i}`} dimColor>{' ' + r.header}</Text>
+    : <StockRow key={r.sym} symbol={r.sym} data={stocks[r.sym]} theme={theme} selected={selectedType === 'stock' && selected === r.sym} tfChange={selected === r.sym ? priceChange : undefined} loading={loading} fmt={fmtPrice} />;
+
   return (
     <Box flexDirection="column" width="100%" height={termRows}>
       {/* Main Content */}
@@ -1912,12 +1930,10 @@ function App({ realtime = false }) {
           ) : (
             <Box>
               <Box flexDirection="column" marginRight={1}>
-                <Text dimColor>━ DAT ━</Text>
-                {(watchlistOnly ? DAT_STOCKS.filter(s => watchlist.includes(s)) : DAT_STOCKS).slice(0, Math.floor((listHeight - 3) / 2)).map(sym => <StockRow key={sym} symbol={sym} data={stocks[sym]} theme={theme} selected={selectedType === 'stock' && selected === sym} tfChange={selected === sym ? priceChange : undefined} loading={loading} fmt={fmtPrice} />)}
+                {stockCol1.map(renderStockRow)}
               </Box>
               <Box flexDirection="column">
-                <Text dimColor>━ MAG7+AI ━</Text>
-                {(watchlistOnly ? [...MAG7_STOCKS, ...AI_STOCKS, ...customAssets.stocks].filter(s => watchlist.includes(s)) : [...MAG7_STOCKS, ...AI_STOCKS, ...customAssets.stocks]).slice(0, listHeight).map(sym => <StockRow key={sym} symbol={sym.toUpperCase()} data={stocks[sym.toUpperCase()]} theme={theme} selected={selectedType === 'stock' && selected === sym.toUpperCase()} tfChange={selected === sym.toUpperCase() ? priceChange : undefined} loading={loading} fmt={fmtPrice} />)}
+                {stockCol2.map(renderStockRow)}
               </Box>
             </Box>
           )}

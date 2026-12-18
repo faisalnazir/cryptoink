@@ -41,6 +41,8 @@ A beautiful terminal-based cryptocurrency and stock tracker built with React Ink
 
 ### NPX (Easiest)
 
+Requires Node.js 22+.
+
 ```bash
 npx cryptoink
 ```

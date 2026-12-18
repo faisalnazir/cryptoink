@@ -1,6 +1,6 @@
 {
   "name": "cryptoink",
-  "version": "1.0.1",
+  "version": "2.0.0",
   "description": "Beautiful terminal-based cryptocurrency and stock tracker",
   "type": "module",
   "bin": {
@@ -10,6 +10,7 @@
   "scripts": {
     "start": "bun src/cli.jsx",
     "build": "bun build src/cli.jsx --outfile dist/cli.js --target node && echo '#!/usr/bin/env node' | cat - dist/cli.js > dist/cli.tmp && mv dist/cli.tmp dist/cli.js",
+    "dataloader": "bun dataloader.js",
     "prepublishOnly": "npm run build"
   },
   "keywords": ["crypto", "bitcoin", "stocks", "terminal", "cli", "tracker", "ink", "react"],
@@ -20,20 +21,17 @@
     "url": "https://github.com/faisalnazir/cryptoink.git"
   },
   "engines": {
-    "node": ">=18"
+    "node": ">=22"
   },
   "dependencies": {
     "asciichart": "^1.5.25",
-    "ink": "^5.0.1",
-    "ink-big-text": "^2.0.0",
-    "ink-gradient": "^3.0.0",
+    "ink": "^7",
     "ink-spinner": "^5.0.0",
-    "ink-table": "^3.1.0",
-    "react": "^18.3.1",
-    "ws": "^8.18.3",
-    "yahoo-finance2": "^3.11.2"
+    "react": "^19",
+    "ws": "^8.21.3",
+    "yahoo-finance2": "^3.15.4"
   },
   "devDependencies": {
-    "react-devtools-core": "^7.0.1"
+    "react-devtools-core": "^7"
   }
 }
