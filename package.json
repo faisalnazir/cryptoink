@@ -11,6 +11,7 @@
     "start": "bun src/cli.jsx",
     "build": "bun build src/cli.jsx --outfile dist/cli.js --target node && echo '#!/usr/bin/env node' | cat - dist/cli.js > dist/cli.tmp && mv dist/cli.tmp dist/cli.js",
     "dataloader": "bun dataloader.js",
+    "test": "bun test --timeout 30000",
     "prepublishOnly": "npm run build"
   },
   "keywords": ["crypto", "bitcoin", "stocks", "terminal", "cli", "tracker", "ink", "react"],
