@@ -49,6 +49,8 @@ npx cryptoink
 
 ### Quick Install (macOS/Linux)
 
+Needs `git`, plus `curl` and `unzip` if Bun is not installed yet. Builds from source into `~/.local/bin`.
+
 ```bash
 curl -fsSL https://raw.githubusercontent.com/faisalnazir/cryptoink/main/install.sh | bash
 ```
