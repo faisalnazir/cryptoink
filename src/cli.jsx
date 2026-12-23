@@ -12,8 +12,10 @@ import { join } from 'path';
 import {
   TOP_25, DAT_STOCKS, MAG7_STOCKS, AI_STOCKS, ALL_STOCKS,
   CONFIG_DIR, PORTFOLIO_FILE, PORTFOLIO_HISTORY_FILE, WATCHLIST_FILE,
-  ALERTS_FILE, CUSTOM_ASSETS_FILE, UI_STATE_FILE, loadJson, saveJson,
+  ALERTS_FILE, CUSTOM_ASSETS_FILE, UI_STATE_FILE, loadJson, saveJson, storageWarnings,
 } from './constants.js';
+import { fetchJson, describeError } from './net.js';
+import { openUrl } from './open-url.js';
 
 const yahooFinance = new YahooFinance({ suppressNotices: ['yahooSurvey'] });
 
@@ -256,6 +258,26 @@ class ErrorBoundary extends Component {
   }
 }
 
+const NO_DATA = [];
+
+// Data fetched for one symbol and timeframe must never be drawn under another.
+// `data: null` records that the fetch for `key` returned nothing.
+function useKeyed(key) {
+  const [entry, setEntry] = useState({ key: null, data: NO_DATA });
+  const current = entry.key === key;
+  return [(current && entry.data) || NO_DATA, current && entry.data === null, setEntry];
+}
+
+// Binds one effect run to `key`: replies arriving after cleanup are dropped
+function writer(key, setEntry) {
+  let cancelled = false, received = false;
+  return {
+    set: data => { received = true; if (!cancelled) setEntry({ key, data }); },
+    settle: () => { if (!cancelled && !received) setEntry(e => e.key === key ? e : { key, data: null }); },
+    cancel: () => { cancelled = true; },
+  };
+}
+
 const LineChart = memo(function LineChart({ data, height = 12, logScale = false, theme, fmt }) {
   const { columns = 80 } = process.stdout;
   if (data.length < 2) return <Text color={theme.secondary}><Spinner type="dots" /> Loading chart...</Text>;
@@ -376,7 +398,7 @@ const CandlestickChart = memo(function CandlestickChart({ candles, height = 12, 
   );
 });
 
-const StockRow = memo(function StockRow({ symbol, data, theme, selected, tfChange, loading, fmt }) {
+const StockRow = memo(function StockRow({ symbol, data, theme, selected, loading, fmt }) {
   if (!data) {
     return (
       <Box>
@@ -387,7 +409,7 @@ const StockRow = memo(function StockRow({ symbol, data, theme, selected, tfChang
     );
   }
   const { price, changePercent, marketState } = data;
-  const pct = tfChange !== undefined ? tfChange : changePercent;
+  const pct = changePercent;
   const color = pct >= 0 ? theme.bull : theme.bear;
   const arrow = pct >= 0 ? '▲' : '▼';
   const stateIcon = marketState === 'REGULAR' ? '●' : marketState === 'PRE' ? '◐' : marketState === 'POST' ? '◑' : '○';
@@ -461,13 +483,15 @@ function HelpScreen({ theme }) {
   );
 }
 
-function StatusBar({ theme, loading, fearGreed, btcDominance, alertMsg, searchQuery, currency, watchlistOnly, realtime }) {
+function StatusBar({ theme, loading, fearGreed, btcDominance, alertMsg, searchQuery, currency, watchlistOnly, realtime, feed, stocksStale }) {
   const time = new Date().toLocaleTimeString();
   const fgColor = fearGreed > 60 ? theme.bull : fearGreed < 40 ? theme.bear : theme.accent;
   return (
     <Box justifyContent="space-between" paddingX={1} width="100%">
       <Box>
-        {loading ? <Text color={theme.secondary}><Spinner type="dots" /> Updating</Text> : <Text color={theme.bull}>● {realtime ? 'Realtime (WS)' : 'Live'}</Text>}
+        {feed.problem ? <Text color={theme.bear} bold>✗ {feed.problem} · {feed.updatedAt ? `prices from ${new Date(feed.updatedAt).toLocaleTimeString()}` : 'no prices yet'}</Text>
+          : loading ? <Text color={theme.secondary}><Spinner type="dots" /> Updating</Text> : <Text color={theme.bull}>● {realtime ? 'Realtime (WS)' : 'Live'}</Text>}
+        {stocksStale && <Text color={theme.bear}> │ Stocks stale</Text>}
         {watchlistOnly && <Text color={theme.accent}> │ ★ Watchlist</Text>}
         {fearGreed > 0 && <Text color={fgColor}> │ F&G: {fearGreed}</Text>}
         {btcDominance > 0 && <Text color={theme.secondary}> │ BTC.D: {btcDominance.toFixed(1)}%</Text>}
@@ -514,7 +538,8 @@ function ProgressBar({ current, total, width = 40, theme }) {
   );
 }
 
-const FundamentalsView = memo(function FundamentalsView({ stats, chartData, theme, height }) {
+const FundamentalsView = memo(function FundamentalsView({ stats, error, chartData, theme, height }) {
+  if (!stats && error) return <Text color={theme.bear}>✗ Bitcoin network stats unavailable ({error}). Tab to another screen and back to retry.</Text>;
   if (!stats) return <Text color={theme.secondary}><Spinner type="dots" /> Loading fundamentals...</Text>;
   
   const hashrateEH = (stats.hash_rate / 1e9).toFixed(1); // GH/s -> EH/s
@@ -594,13 +619,10 @@ function App({ realtime = false }) {
   const alertMsg = fired ? `${fired} (Esc to dismiss)` : notice;
   useInput((_, key) => { if (key.escape) setFired(null); });
   const [portfolioHistory, setPortfolioHistory] = useState(() => loadJson(PORTFOLIO_HISTORY_FILE, []));
-  const [calcPortfolioHistory, setCalcPortfolioHistory] = useState([]);
   const [searchQuery, setSearchQuery] = useState(null);
   const [interval, setIntervalIdx] = useState(uiState.interval !== undefined ? uiState.interval : 2);
   const [chartType, setChartType] = useState('line');
-  const [candles, setCandles] = useState([]);
   const [allCandles, setAllCandles] = useState({});
-  const [stockCandles, setStockCandles] = useState([]);
   const [logScale, setLogScale] = useState(false);
   const [themeIdx, setThemeIdx] = useState(uiState.themeIdx || 0);
   const [minimalMode, setMinimalMode] = useState(0); 
@@ -615,7 +637,10 @@ function App({ realtime = false }) {
   const [sortBy, setSortBy] = useState('rank'); // rank, price, change, volume, cap
   const [watchlist, setWatchlist] = useState(() => loadJson(WATCHLIST_FILE, []));
   const [watchlistOnly, setWatchlistOnly] = useState(false);
-  const [error, setError] = useState(null);
+  // Health of the crypto price feed; prices stay on screen while it is down
+  const [feed, setFeed] = useState({ problem: null, updatedAt: null });
+  const [stocksStale, setStocksStale] = useState(false);
+  const [btcStatsError, setBtcStatsError] = useState(null);
   const [, forceUpdate] = useState(0);
   const [fullscreenChart, setFullscreenChart] = useState(false);
   const [showHelp, setShowHelp] = useState(false);
@@ -638,6 +663,25 @@ function App({ realtime = false }) {
   const [calculatedIndicators, setCalculatedIndicators] = useState({ rsi: [], macd: null, ema: [], sr: null });
   const [selectedNewsIndex, setSelectedNewsIndex] = useState(0);
   const [correlationSymbols, setCorrelationSymbols] = useState(['BTC', 'ETH', 'SOL', 'BNB', 'XRP']);
+
+  const candleKey = `${selected}|${interval}`;
+  const historyKey = `${interval}|${portfolio.holdings.map(h => `${h.symbol}:${h.amount}`).join(',')}`;
+  const [candles, candlesFailed, setCandleEntry] = useKeyed(candleKey);
+  const [stockCandles, stockCandlesFailed, setStockEntry] = useKeyed(candleKey);
+  const [calcPortfolioHistory, historyFailed, setHistoryEntry] = useKeyed(historyKey);
+  // Tell the user about damaged or unwritable settings files
+  useEffect(() => {
+    let shown = 0;
+    const check = () => {
+      if (storageWarnings.length > shown) {
+        shown = storageWarnings.length;
+        setAlertMsg(`⚠ ${storageWarnings[shown - 1]}`);
+      }
+    };
+    check();
+    const id = setInterval(check, 1000);
+    return () => clearInterval(id);
+  }, []);
 
   // Save UI State — debounced so arrow-key navigation doesn't hit the disk per keypress,
   // with a synchronous flush on exit so the last change isn't lost
@@ -665,14 +709,14 @@ function App({ realtime = false }) {
     if (selectedType !== 'fundamentals') return;
     const fetchBtcStats = async () => {
       try {
-        const res = await fetch('https://api.blockchain.info/stats');
-        const data = await res.json();
+        const data = await fetchJson('https://api.blockchain.info/stats');
+        if (typeof data?.minutes_between_blocks !== 'number') throw new Error('unexpected response');
         setBtcStats(data);
-        
-        const chartRes = await fetch('https://api.blockchain.info/charts/hash-rate?timespan=30days&format=json');
-        const chartData = await chartRes.json();
+        setBtcStatsError(null);
+
+        const chartData = await fetchJson('https://api.blockchain.info/charts/hash-rate?timespan=30days&format=json');
         if (chartData.values) setBtcHashrateChart(chartData.values.map(v => v.y));
-      } catch (e) { console.error(e); }
+      } catch (e) { setBtcStatsError(describeError(e)); }
     };
     fetchBtcStats();
   }, [selectedType]);
@@ -702,9 +746,11 @@ function App({ realtime = false }) {
   }, [currency, gbpRate, currency === 'BTC' ? btcPrice : 0]);
 
   useInput((input, key) => {
-    // Quit always works
-    if (input === 'q' && searchQuery === null) process.exit(0);
-    if (input === 'h' || key.escape) { setShowHelp(h => input === 'h' ? !h : false); if (input === 'h') return; }
+    // While text is being typed, letters are text and not commands (Ctrl+C still quits)
+    const typing = editMode !== null || searchQuery !== null;
+    if (input === 'q' && !typing) process.exit(0);
+    if (input === 'h' && !typing) { setShowHelp(h => !h); return; }
+    if (key.escape) setShowHelp(false);
     if (showHelp) return;
     
     if (editMode) {
@@ -769,8 +815,10 @@ function App({ realtime = false }) {
         setAlertMsg(null);
       } else if (key.backspace || key.delete) {
         setEditValue(v => v.slice(0, -1));
-      } else if (editMode === 'add_asset' ? input.match(/[a-zA-Z0-9]/) : input.match(/[0-9.]/)) {
-        setEditValue(v => v + input);
+      } else {
+        // Filter each character: pasted text such as "1,000" arrives in one piece
+        const accepted = input.replace(editMode === 'add_asset' ? /[^a-zA-Z0-9]/g : /[^0-9.]/g, '');
+        if (accepted) setEditValue(v => v + accepted);
       }
       return;
     }
@@ -849,13 +897,6 @@ function App({ realtime = false }) {
     }
 
     // New feature key bindings
-    if (input === 'g' && selectedType !== 'gainers') {
-      // G for Gainers - only if not already on gainers screen
-      // Don't conflict with currency toggle in other contexts
-      if (['crypto', 'stock', 'portfolio', 'fundamentals'].includes(selectedType)) {
-        setCurrency(c => c === 'USD' ? 'GBP' : c === 'GBP' ? 'BTC' : 'USD');
-      }
-    }
     if (input === 'o') { // O for cOrrelation
       setSelectedType('correlation');
       setSelected('BTCUSDT');
@@ -889,10 +930,10 @@ function App({ realtime = false }) {
       if (input === 'j' || key.downArrow) setSelectedNewsIndex(i => Math.min(newsData.length - 1, i + 1));
       if (input === 'k' || key.upArrow) setSelectedNewsIndex(i => Math.max(0, i - 1));
       if (key.return && newsData[selectedNewsIndex]) {
-        const { execSync } = require('child_process');
-        try {
-          execSync(`open "${newsData[selectedNewsIndex].url}"`, { stdio: 'ignore' });
-        } catch {}
+        openUrl(newsData[selectedNewsIndex].url, message => {
+          setAlertMsg(message);
+          setTimeout(() => setAlertMsg(null), 8000);
+        });
       }
     }
 
@@ -990,13 +1031,15 @@ function App({ realtime = false }) {
     }
   }, [prices, alerts]);
 
+  // USD price of a holding, or null while it is unknown (never treat that as 0)
+  const priceOf = h => (h.isStock ? stocks[h.symbol]?.price : prices[h.symbol + 'USDT']) || null;
+
   // Track portfolio value history
   useEffect(() => {
     if (!portfolio.holdings.length || !Object.keys(prices).length) return;
-    const total = portfolio.holdings.reduce((a, h) => {
-      const price = h.isStock ? (stocks[h.symbol]?.price || 0) : (prices[h.symbol + 'USDT'] || 0);
-      return a + h.amount * price;
-    }, 0);
+    // A snapshot is permanent, so wait until every holding has a price
+    if (portfolio.holdings.some(h => priceOf(h) === null)) return;
+    const total = portfolio.holdings.reduce((a, h) => a + h.amount * priceOf(h), 0);
     if (total <= 0) return;
     const now = Date.now();
     const today = new Date(now).toDateString();
@@ -1013,6 +1056,8 @@ function App({ realtime = false }) {
   // Portfolio intervals: 1D, 1W, 1Y, 5Y, 10Y
   useEffect(() => {
     if (selectedType !== 'portfolio' || !portfolio.holdings.length) return;
+    const out = writer(historyKey, setHistoryEntry);
+    const setCalcPortfolioHistory = out.set;
     const fetchPortfolioHistory = async () => {
       try {
         const cryptoHoldings = portfolio.holdings.filter(h => !h.isStock);
@@ -1058,7 +1103,6 @@ function App({ realtime = false }) {
         // Combine and align data
         const allData = [...cryptoData, ...stockData].filter(h => h.prices.length > 0);
         if (!allData.length) {
-          setCalcPortfolioHistory([]);
           return;
         }
         
@@ -1075,85 +1119,109 @@ function App({ realtime = false }) {
         setCalcPortfolioHistory(values);
       } catch (e) { console.error(e); }
     };
-    fetchPortfolioHistory();
+    fetchPortfolioHistory().then(out.settle);
+    return out.cancel;
   }, [selectedType, portfolio, interval]);
 
   useEffect(() => {
+    const fail = problem => { setFeed(f => ({ ...f, problem })); setLoading(false); };
+    const succeed = () => { setFeed({ problem: null, updatedAt: Date.now() }); setLoading(false); };
+
     if (realtime) {
-      let ws;
-      try {
-        ws = new WebSocket('wss://stream.binance.com:9443/ws/!miniTicker@arr');
-        ws.onopen = () => setLoading(false);
+      let ws, retry, stopped = false, delay = 1000, lastMessage = Date.now();
+      const connect = () => {
+        lastMessage = Date.now();
+        const reconnect = () => {
+          if (stopped) return;
+          fail('Reconnecting');
+          retry = setTimeout(connect, delay);
+          delay = Math.min(delay * 2, 30000);
+        };
+        try {
+          ws = new WebSocket('wss://stream.binance.com:9443/ws/!miniTicker@arr');
+        } catch { reconnect(); return; }
         ws.onmessage = (event) => {
           try {
             const data = JSON.parse(event.data);
-            if (Array.isArray(data)) {
-              setPrices(prev => {
-                const next = { ...prev };
-                let changed = false;
-                data.forEach(t => {
-                  if (allCryptos.includes(t.s)) {
-                    next[t.s] = parseFloat(t.c);
-                    changed = true;
-                  }
-                });
-                return changed ? next : prev;
+            if (!Array.isArray(data)) return;
+            lastMessage = Date.now();
+            delay = 1000;
+            succeed();
+            setPrices(prev => {
+              const next = { ...prev };
+              let changed = false;
+              data.forEach(t => {
+                if (allCryptos.includes(t.s)) {
+                  next[t.s] = parseFloat(t.c);
+                  changed = true;
+                }
               });
-            }
-          } catch (e) { console.error(e); }
+              return changed ? next : prev;
+            });
+          } catch {}
         };
-        ws.onerror = (e) => {
-          const msg = e.message || (e.type === 'error' ? 'Connection error' : 'Unknown error');
-          // Ignore 101 protocol switch "error" if it happens, as it might be a false positive in some envs
-          if (msg.includes('101')) return; 
-          setError(msg);
-        };
-      } catch (e) { setError(e.message); }
-      return () => ws?.close();
+        ws.onerror = () => {}; // a close event follows, which reconnects
+        ws.onclose = reconnect;
+      };
+      connect();
+      // A dropped network can leave the socket open but silent
+      const watchdog = setInterval(() => {
+        if (Date.now() - lastMessage > 30000) { lastMessage = Date.now(); ws?.close(); }
+      }, 5000);
+      return () => { stopped = true; clearTimeout(retry); clearInterval(watchdog); ws?.close(); };
     } else {
+      let busy = false, stopped = false;
       const fetchPrices = async () => {
+        if (busy) return;
+        busy = true;
         try {
-          const res = await fetch('https://api.binance.com/api/v3/ticker/price');
-          const data = await res.json();
+          const data = await fetchJson('https://api.binance.com/api/v3/ticker/price');
+          if (!Array.isArray(data)) throw new Error('unexpected response');
           const filtered = Object.fromEntries(
             data.filter(t => allCryptos.includes(t.symbol)).map(t => [t.symbol, parseFloat(t.price)])
           );
-          setPrices(filtered);
-          setLoading(false);
-        } catch (e) { setError(e.message); }
+          if (!stopped) { setPrices(filtered); succeed(); }
+        } catch (e) { if (!stopped) fail(describeError(e)); }
+        finally { busy = false; }
       };
       fetchPrices();
       const id = setInterval(fetchPrices, 5000);
-      return () => clearInterval(id);
+      return () => { stopped = true; clearInterval(id); };
     }
   }, [customAssets, realtime]); // Re-run when custom assets change
 
   useEffect(() => {
+    // Each source is independent: one being down must not blank the others
     const fetchMarketData = async () => {
       try {
-        const fgRes = await fetch('https://api.alternative.me/fng/?limit=1');
-        const fgData = await fgRes.json();
+        const fgData = await fetchJson('https://api.alternative.me/fng/?limit=1');
         if (fgData.data?.[0]) setFearGreed(parseInt(fgData.data[0].value));
-        
-        const domRes = await fetch('https://api.binance.com/api/v3/ticker/24hr');
-        const domData = await domRes.json();
-        const btcVol = domData.find(t => t.symbol === 'BTCUSDT')?.quoteVolume || 0;
-        const totalVol = domData.filter(t => t.symbol.endsWith('USDT')).reduce((a, t) => a + parseFloat(t.quoteVolume || 0), 0);
-        if (totalVol > 0) setBtcDominance((parseFloat(btcVol) / totalVol) * 100);
+      } catch {}
+
+      try {
+        const domData = await fetchJson('https://api.binance.com/api/v3/ticker/24hr');
         const vols = Object.fromEntries(domData.filter(t => allCryptos.includes(t.symbol)).map(t => [t.symbol, parseFloat(t.quoteVolume)]));
         setVolumes(vols);
+      } catch {}
 
-        const cgRes = await fetch('https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&order=market_cap_desc&per_page=100&sparkline=false');
-        const cgData = await cgRes.json();
+      // Dominance is BTC's share of total crypto market cap
+      try {
+        const global = await fetchJson('https://api.coingecko.com/api/v3/global');
+        const share = global?.data?.market_cap_percentage?.btc;
+        if (share > 0) setBtcDominance(share);
+      } catch {}
+
+      try {
+        const cgData = await fetchJson('https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&order=market_cap_desc&per_page=100&sparkline=false');
         const caps = {};
-        cgData.forEach(c => { caps[c.symbol.toUpperCase() + 'USDT'] = c.market_cap; });
+        cgData.forEach(c => { caps[c.symbol.toUpperCase() + 'USDT'] ??= c.market_cap; });
         setMarketCaps(caps);
-        
-        // Fetch GBP rate from Yahoo Finance
-        try {
-          const fxQuote = await yahooFinance.quote('GBPUSD=X');
-          if (fxQuote?.regularMarketPrice) setGbpRate(1 / fxQuote.regularMarketPrice);
-        } catch {}
+      } catch {}
+
+      // Fetch GBP rate from Yahoo Finance
+      try {
+        const fxQuote = await yahooFinance.quote('GBPUSD=X');
+        if (fxQuote?.regularMarketPrice) setGbpRate(1 / fxQuote.regularMarketPrice);
       } catch {}
     };
     fetchMarketData();
@@ -1181,8 +1249,9 @@ function App({ realtime = false }) {
             };
           }
         });
-        if (Object.keys(stockData).length > 0) setStocks(stockData);
-      } catch {}
+        if (Object.keys(stockData).length > 0) { setStocks(stockData); setStocksStale(false); }
+        else setStocksStale(true);
+      } catch { setStocksStale(true); }
     };
     doFetchStocks();
     const id = setInterval(doFetchStocks, 60000);
@@ -1190,22 +1259,26 @@ function App({ realtime = false }) {
   }, [customAssets]);
 
   useEffect(() => {
+    const out = writer(candleKey, setCandleEntry);
+    const setCandles = out.set;
     const fetchCandles = async () => {
       if (selectedType !== 'crypto') return;
       try {
         const { api, limit } = INTERVALS[interval];
-        const res = await fetch(`https://api.binance.com/api/v3/klines?symbol=${selected}&interval=${api}&limit=${limit}`);
-        const data = await res.json();
+        const data = await fetchJson(`https://api.binance.com/api/v3/klines?symbol=${selected}&interval=${api}&limit=${limit}`);
         const parsed = data.map(k => ({ o: +k[1], h: +k[2], l: +k[3], c: +k[4] }));
         setCandles(parsed);
-      } catch (e) { setError(e.message); }
+      } catch {} // keep the last chart; the price feed reports connection problems
     };
-    fetchCandles();
-    const id = setInterval(fetchCandles, 10000);
-    return () => clearInterval(id);
+    const refresh = () => fetchCandles().then(out.settle);
+    refresh();
+    const id = setInterval(refresh, 10000);
+    return () => { out.cancel(); clearInterval(id); };
   }, [selected, interval, selectedType]);
 
   useEffect(() => {
+    const out = writer(candleKey, setStockEntry);
+    const setStockCandles = out.set;
     const fetchStockCandles = async () => {
       if (selectedType !== 'stock') return;
       try {
@@ -1230,9 +1303,10 @@ function App({ realtime = false }) {
         }
       } catch (e) { console.error(e); }
     };
-    fetchStockCandles();
-    const id = setInterval(fetchStockCandles, 60000);
-    return () => clearInterval(id);
+    const refresh = () => fetchStockCandles().then(out.settle);
+    refresh();
+    const id = setInterval(refresh, 60000);
+    return () => { out.cancel(); clearInterval(id); };
   }, [selected, interval, selectedType]);
 
   useEffect(() => {
@@ -1242,16 +1316,16 @@ function App({ realtime = false }) {
         const results = {};
         await Promise.all(allCryptos.map(async (symbol) => {
           try {
-            const res = await fetch(`https://api.binance.com/api/v3/klines?symbol=${symbol}&interval=${api}&limit=2`);
-            const data = await res.json();
+            const data = await fetchJson(`https://api.binance.com/api/v3/klines?symbol=${symbol}&interval=${api}&limit=2`);
             if (data.length >= 2) {
-              const open = +data[0][1];
+              const previousClose = +data[data.length - 2][4];
               const close = +data[data.length - 1][4];
-              results[symbol] = ((close - open) / open) * 100;
+              results[symbol] = ((close - previousClose) / previousClose) * 100;
             }
           } catch {}
         }));
-        setAllCandles(results);
+        // Merge so that a failed refresh does not reset changes to 0%
+        setAllCandles(prev => ({ ...prev, ...results }));
       } catch {}
     };
     fetchAllCandles();
@@ -1268,10 +1342,9 @@ function App({ realtime = false }) {
     if (selectedType !== 'gainers' || gainersType !== 'crypto') return;
     const fetchGainers = async () => {
       try {
-        const orderMap = { '1h': 'percent_change_1h_desc', '24h': 'percent_change_24h_desc', '7d': 'percent_change_7d_desc' };
-        const order = orderMap[gainersTimeframe] || 'percent_change_24h_desc';
-        const res = await fetch(`https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&order=${order}&per_page=50&page=1&sparkline=false&price_change_percentage=1h,24h,7d`);
+        const res = await fetch('https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&order=market_cap_desc&per_page=250&page=1&sparkline=false&price_change_percentage=1h,24h,7d');
         const data = await res.json();
+        const key = gainersTimeframe === '1h' ? 'change1h' : gainersTimeframe === '7d' ? 'change7d' : 'change24h';
         setGainersData(Array.isArray(data) ? data.map(c => ({
           symbol: c.symbol.toUpperCase(),
           name: c.name,
@@ -1281,7 +1354,7 @@ function App({ realtime = false }) {
           change7d: c.price_change_percentage_7d_in_currency || 0,
           volume: c.total_volume,
           cap: c.market_cap
-        })) : []);
+        })).sort((a, b) => b[key] - a[key]) : []);
       } catch (e) { console.error('Gainers fetch error:', e.message); }
     };
     fetchGainers();
@@ -1304,7 +1377,7 @@ function App({ realtime = false }) {
         cap: s.cap || 0
       }))
       .sort((a, b) => b.change24h - a.change24h);
-    setGainersData(data.slice(0, 50));
+    setGainersData(data);
   }, [selectedType, gainersType, stocks]);
 
   // Fetch New Listings (Binance new symbols)
@@ -1452,7 +1525,10 @@ function App({ realtime = false }) {
     }
 
     const chartCandles = selectedType === 'crypto' ? candles : stockCandles;
-    if (!chartCandles || chartCandles.length < 30) return;
+    if (chartCandles.length < 30) {
+      setCalculatedIndicators({ rsi: [], macd: null, ema: [], sr: null });
+      return;
+    }
 
     const closes = chartCandles.map(c => c.c);
 
@@ -1477,8 +1553,6 @@ function App({ realtime = false }) {
     } catch (e) { console.error('Indicator calc error:', e.message); }
   }, [indicatorView, showSR, candles, stockCandles, selectedType]);
 
-  if (error) return <Text color="red">⚠ Error: {error}</Text>;
-
   const sortFn = {
     rank: (a, b) => allCryptos.indexOf(a) - allCryptos.indexOf(b),
     price: (a, b) => (prices[b] || 0) - (prices[a] || 0),
@@ -1489,6 +1563,9 @@ function App({ realtime = false }) {
   const sorted = allCryptos.filter(s => prices[s] && (!watchlistOnly || watchlist.includes(s.replace('USDT', '')))).sort(sortFn[sortBy]);
   const currentPrice = selectedType === 'crypto' ? prices[selected] : stocks[selected]?.price;
   
+  const chartFailed = selectedType === 'crypto' ? candlesFailed : selectedType === 'stock' && stockCandlesFailed;
+  const chartUnavailable = chartFailed && <Text color={theme.bear}>✗ No chart data for {selected.replace('USDT', '')} at this timeframe</Text>;
+
   // Derived chart data with live updates
   let chartData = selectedType === 'crypto' ? candles : selectedType === 'stock' ? stockCandles : portfolioHistory.map(p => ({ o: p.v, h: p.v, l: p.v, c: p.v }));
   if (selectedType === 'crypto' && chartData.length > 0 && currentPrice) {
@@ -1502,7 +1579,18 @@ function App({ realtime = false }) {
   const windowOpen = chartData.length > 1 ? chartData[0].o : 0;
   const priceChange = windowOpen > 0 ? ((chartData[chartData.length - 1].c - windowOpen) / windowOpen * 100) : 0;
   const displaySymbol = selectedType === 'crypto' ? selected.replace('USDT', '') + '/USDT' : selectedType === 'stock' ? selected : 'Portfolio';
-  const portfolioTotal = portfolio.holdings.reduce((a, h) => a + h.amount * (h.isStock ? (stocks[h.symbol]?.price || 0) : (prices[h.symbol + 'USDT'] || 0)), 0);
+  const portfolioTotal = portfolio.holdings.reduce((a, h) => a + h.amount * (priceOf(h) ?? 0), 0);
+  const unpriced = portfolio.holdings.filter(h => priceOf(h) === null).length;
+  const totalNote = unpriced ? ` (excludes ${unpriced} unpriced)` : '';
+
+  // Help screen
+  if (showHelp) {
+    return (
+      <Box flexDirection="column" alignItems="center" justifyContent="center" width="100%" height={process.stdout.rows || 40}>
+        <HelpScreen theme={theme} />
+      </Box>
+    );
+  }
 
   // Full screen portfolio view
   if (selectedType === 'portfolio') {
@@ -1516,25 +1604,26 @@ function App({ realtime = false }) {
           <Box flexDirection="column" borderStyle="round" borderColor={theme.accent} paddingX={1} flexGrow={1}>
             <Box justifyContent="space-between">
               <Text color={theme.accent} bold>━━ PORTFOLIO ━━</Text>
-              <Text color={theme.primary} bold>Total: {fmtPrice(portfolioTotal)}</Text>
+              <Text color={theme.primary} bold>Total: {fmtPrice(portfolioTotal)}{totalNote}</Text>
               <Text color={priceChange >= 0 ? theme.bull : theme.bear}>{priceChange >= 0 ? '▲' : '▼'} {Math.abs(priceChange).toFixed(2)}%</Text>
             </Box>
             <Box marginTop={1}>
               <Box flexDirection="column" marginRight={2}>
                 <Text color={theme.secondary} bold>{'Symbol'.padEnd(8)}{'Amount'.padStart(12)}{'Value'.padStart(14)}{'P&L'.padStart(12)}</Text>
                 {portfolio.holdings.slice(0, listHeight - 3).map(h => {
-                  const price = h.isStock ? (stocks[h.symbol]?.price || 0) : (prices[h.symbol + 'USDT'] || 0);
+                  const price = priceOf(h);
                   const value = h.amount * price;
                   const cost = h.amount * h.buyPrice;
                   const pnl = value - cost;
                   const pnlPct = cost > 0 ? (pnl / cost) * 100 : 0;
-                  const fmt = n => n.toLocaleString(undefined, {maximumFractionDigits: 0});
                   return (
                     <Text key={h.symbol}>
                       <Text color={theme.primary}>{h.symbol.padEnd(8)}</Text>
                       <Text color="white">{h.amount.toFixed(h.isStock ? 0 : 4).padStart(12)}</Text>
-                      <Text color="white">{('$' + fmt(value)).padStart(14)}</Text>
-                      <Text color={pnl >= 0 ? theme.bull : theme.bear}>{((pnl >= 0 ? '+$' : '-$') + fmt(Math.abs(pnl))).padStart(12)} ({pnlPct >= 0 ? '+' : ''}{pnlPct.toFixed(1)}%)</Text>
+                      <Text color="white">{(price === null ? '---' : fmtPrice(value)).padStart(14)}</Text>
+                      {price === null
+                        ? <Text color={theme.secondary}>{'---'.padStart(12)}</Text>
+                        : <Text color={pnl >= 0 ? theme.bull : theme.bear}>{((pnl >= 0 ? '+' : '-') + fmtPrice(Math.abs(pnl))).padStart(12)} ({pnlPct >= 0 ? '+' : ''}{pnlPct.toFixed(1)}%)</Text>}
                     </Text>
                   );
                 })}
@@ -1551,13 +1640,15 @@ function App({ realtime = false }) {
               ))}
             </Box>
           </Box>
-          {calcPortfolioHistory.length > 1 
+          {historyFailed
+            ? <Text color={theme.bear}>✗ No historical data for these holdings</Text>
+            : calcPortfolioHistory.length > 1
             ? <LineChart data={calcPortfolioHistory.map(p => p.v)} height={chartHeight} logScale={logScale} theme={theme} fmt={fmtPrice} />
             : <Text color={theme.secondary}><Spinner type="dots" /> Loading historical data...</Text>
           }
         </Box>
         <Box borderStyle="single" borderColor={theme.secondary} width="100%">
-          <StatusBar theme={theme} loading={loading} fearGreed={fearGreed} btcDominance={btcDominance} alertMsg={alertMsg} searchQuery={searchQuery} currency={currency} watchlistOnly={watchlistOnly} realtime={realtime} />
+          <StatusBar theme={theme} loading={loading} fearGreed={fearGreed} btcDominance={btcDominance} alertMsg={alertMsg} searchQuery={searchQuery} currency={currency} watchlistOnly={watchlistOnly} realtime={realtime} feed={feed} stocksStale={stocksStale} />
         </Box>
       </Box>
     );
@@ -1568,9 +1659,9 @@ function App({ realtime = false }) {
     const termRows = process.stdout.rows || 40;
     return (
       <Box flexDirection="column" width="100%" height={termRows}>
-        <FundamentalsView stats={btcStats} chartData={btcHashrateChart} theme={theme} height={termRows - 4} />
+        <FundamentalsView stats={btcStats} error={btcStatsError} chartData={btcHashrateChart} theme={theme} height={termRows - 4} />
         <Box borderStyle="single" borderColor={theme.secondary} width="100%">
-          <StatusBar theme={theme} loading={loading} fearGreed={fearGreed} btcDominance={btcDominance} alertMsg={alertMsg} searchQuery={searchQuery} currency={currency} watchlistOnly={watchlistOnly} realtime={realtime} />
+          <StatusBar theme={theme} loading={loading} fearGreed={fearGreed} btcDominance={btcDominance} alertMsg={alertMsg} searchQuery={searchQuery} currency={currency} watchlistOnly={watchlistOnly} realtime={realtime} feed={feed} stocksStale={stocksStale} />
         </Box>
       </Box>
     );
@@ -1580,18 +1671,24 @@ function App({ realtime = false }) {
   if (selectedType === 'gainers') {
     const termRows = process.stdout.rows || 40;
     const listHeight = termRows - 6;
-    const changeKey = gainersTimeframe === '1h' ? 'change1h' : gainersTimeframe === '24h' ? 'change24h' : 'change7d';
+    // Stock quotes only carry the day's change
+    const timeframe = gainersType === 'stock' ? '24h' : gainersTimeframe;
+    const changeKey = timeframe === '1h' ? 'change1h' : timeframe === '24h' ? 'change24h' : 'change7d';
+    // Best performers first, then the worst, filling the available rows
+    const rows = Math.max(2, listHeight - 3);
+    const top = Math.ceil(rows / 2);
+    const movers = gainersData.length <= rows ? gainersData : [...gainersData.slice(0, top), ...gainersData.slice(-(rows - top))];
 
     return (
       <Box flexDirection="column" width="100%" height={termRows}>
         <Box flexDirection="column" borderStyle="round" borderColor={theme.accent} paddingX={1} flexGrow={1}>
           <Box justifyContent="space-between">
             <Text color={theme.accent} bold>━━ GAINERS/LOSERS ({gainersType.toUpperCase()}) ━━</Text>
-            <Text color={theme.secondary}>C:Type │ D:{gainersTimeframe.toUpperCase()}</Text>
+            <Text color={theme.secondary}>C:Type │ D:{timeframe.toUpperCase()}</Text>
           </Box>
           <Box flexDirection="column" marginTop={1}>
-            <Text color={theme.secondary}>{'Symbol'.padEnd(8)}{'Price'.padStart(12)}{gainersTimeframe === '1h' ? ' 1H'.padStart(8) : gainersTimeframe === '24h' ? ' 24H'.padStart(8) : ' 7D'.padStart(8)}{'Volume'.padStart(12)}</Text>
-            {gainersData.slice(0, listHeight - 3).map((item, i) => {
+            <Text color={theme.secondary}>{'Symbol'.padEnd(8)}{'Price'.padStart(12)}{timeframe.toUpperCase().padStart(8)}{'Volume'.padStart(12)}</Text>
+            {movers.map((item, i) => {
               const change = item[changeKey] || 0;
               const color = change >= 0 ? theme.bull : theme.bear;
               const arrow = change >= 0 ? '▲' : '▼';
@@ -1609,7 +1706,7 @@ function App({ realtime = false }) {
           </Box>
         </Box>
         <Box borderStyle="single" borderColor={theme.secondary} width="100%">
-          <StatusBar theme={theme} loading={loading} fearGreed={fearGreed} btcDominance={btcDominance} alertMsg={alertMsg} searchQuery={searchQuery} currency={currency} watchlistOnly={watchlistOnly} realtime={realtime} />
+          <StatusBar theme={theme} loading={loading} fearGreed={fearGreed} btcDominance={btcDominance} alertMsg={alertMsg} searchQuery={searchQuery} currency={currency} watchlistOnly={watchlistOnly} realtime={realtime} feed={feed} stocksStale={stocksStale} />
         </Box>
       </Box>
     );
@@ -1645,7 +1742,7 @@ function App({ realtime = false }) {
           </Box>
         </Box>
         <Box borderStyle="single" borderColor={theme.secondary} width="100%">
-          <StatusBar theme={theme} loading={loading} fearGreed={fearGreed} btcDominance={btcDominance} alertMsg={alertMsg} searchQuery={searchQuery} currency={currency} watchlistOnly={watchlistOnly} realtime={realtime} />
+          <StatusBar theme={theme} loading={loading} fearGreed={fearGreed} btcDominance={btcDominance} alertMsg={alertMsg} searchQuery={searchQuery} currency={currency} watchlistOnly={watchlistOnly} realtime={realtime} feed={feed} stocksStale={stocksStale} />
         </Box>
       </Box>
     );
@@ -1688,7 +1785,7 @@ function App({ realtime = false }) {
           </Box>
         </Box>
         <Box borderStyle="single" borderColor={theme.secondary} width="100%">
-          <StatusBar theme={theme} loading={loading} fearGreed={fearGreed} btcDominance={btcDominance} alertMsg={alertMsg} searchQuery={searchQuery} currency={currency} watchlistOnly={watchlistOnly} realtime={realtime} />
+          <StatusBar theme={theme} loading={loading} fearGreed={fearGreed} btcDominance={btcDominance} alertMsg={alertMsg} searchQuery={searchQuery} currency={currency} watchlistOnly={watchlistOnly} realtime={realtime} feed={feed} stocksStale={stocksStale} />
         </Box>
       </Box>
     );
@@ -1731,7 +1828,7 @@ function App({ realtime = false }) {
           </Box>
         </Box>
         <Box borderStyle="single" borderColor={theme.secondary} width="100%">
-          <StatusBar theme={theme} loading={loading} fearGreed={fearGreed} btcDominance={btcDominance} alertMsg={alertMsg} searchQuery={searchQuery} currency={currency} watchlistOnly={watchlistOnly} realtime={realtime} />
+          <StatusBar theme={theme} loading={loading} fearGreed={fearGreed} btcDominance={btcDominance} alertMsg={alertMsg} searchQuery={searchQuery} currency={currency} watchlistOnly={watchlistOnly} realtime={realtime} feed={feed} stocksStale={stocksStale} />
         </Box>
       </Box>
     );
@@ -1779,17 +1876,8 @@ function App({ realtime = false }) {
           </Box>
         </Box>
         <Box borderStyle="single" borderColor={theme.secondary} width="100%">
-          <StatusBar theme={theme} loading={loading} fearGreed={fearGreed} btcDominance={btcDominance} alertMsg={alertMsg} searchQuery={searchQuery} currency={currency} watchlistOnly={watchlistOnly} realtime={realtime} />
+          <StatusBar theme={theme} loading={loading} fearGreed={fearGreed} btcDominance={btcDominance} alertMsg={alertMsg} searchQuery={searchQuery} currency={currency} watchlistOnly={watchlistOnly} realtime={realtime} feed={feed} stocksStale={stocksStale} />
         </Box>
-      </Box>
-    );
-  }
-
-  // Help screen
-  if (showHelp) {
-    return (
-      <Box flexDirection="column" alignItems="center" justifyContent="center" width="100%" height={process.stdout.rows || 40}>
-        <HelpScreen theme={theme} />
       </Box>
     );
   }
@@ -1816,9 +1904,9 @@ function App({ realtime = false }) {
             </Box>
             <Text dimColor>F to exit</Text>
           </Box>
-          {chartType === 'candle' 
+          {chartUnavailable || (chartType === 'candle'
             ? <CandlestickChart candles={chartData} height={fullHeight} logScale={logScale} theme={theme} fmt={fmtPrice} />
-            : <LineChart data={chartData.map(c => c.c)} height={fullHeight} logScale={logScale} theme={theme} fmt={fmtPrice} />
+            : <LineChart data={chartData.map(c => c.c)} height={fullHeight} logScale={logScale} theme={theme} fmt={fmtPrice} />)
           }
         </Box>
       </Box>
@@ -1846,20 +1934,20 @@ function App({ realtime = false }) {
         <Box flexDirection="column" borderStyle="round" borderColor={theme.accent} paddingX={1}>
           <Text color={theme.accent} bold>━━ {hideAmounts ? 'PRICES' : portfolio.holdings.length > 0 ? 'PORTFOLIO' : 'WATCHLIST'} ({currency}) ━━</Text>
           {items.map(h => {
-            const price = h.isStock ? (stocks[h.symbol]?.price || 0) : (prices[h.symbol + 'USDT'] || 0);
+            const price = priceOf(h);
             const change = h.isStock ? (stocks[h.symbol]?.changePercent || 0) : (allCandles[h.symbol + 'USDT'] || 0);
             const value = h.amount * price;
             const color = change >= 0 ? theme.bull : theme.bear;
             return (
               <Text key={h.symbol}>
                 <Text color={theme.primary} bold>{h.symbol.padEnd(6)}</Text>
-                <Text color="white">{fmtPrice(price).padStart(14)}</Text>
+                <Text color="white">{(price === null ? '---' : fmtPrice(price)).padStart(14)}</Text>
                 <Text color={color}>{((change >= 0 ? ' ▲' : ' ▼') + Math.abs(change).toFixed(2) + '%').padStart(9)}</Text>
-                {!hideAmounts && portfolio.holdings.length > 0 && <Text color={theme.secondary}>{fmtPrice(value).padStart(14)}</Text>}
+                {!hideAmounts && portfolio.holdings.length > 0 && <Text color={theme.secondary}>{(price === null ? '---' : fmtPrice(value)).padStart(14)}</Text>}
               </Text>
             );
           })}
-          {!hideAmounts && portfolio.holdings.length > 0 && <Text color={theme.accent} bold>Total: {fmtPrice(portfolioTotal)}</Text>}
+          {!hideAmounts && portfolio.holdings.length > 0 && <Text color={theme.accent} bold>Total: {fmtPrice(portfolioTotal)}{totalNote}</Text>}
         </Box>
         {showChart && (
           <Box flexDirection="column" borderStyle="round" borderColor={theme.secondary} paddingX={1} flexGrow={1}>
@@ -1898,7 +1986,7 @@ function App({ realtime = false }) {
   }
   const renderStockRow = (r, i) => r.header
     ? <Text key={`${r.header}${i}`} dimColor>{' ' + r.header}</Text>
-    : <StockRow key={r.sym} symbol={r.sym} data={stocks[r.sym]} theme={theme} selected={selectedType === 'stock' && selected === r.sym} tfChange={selected === r.sym ? priceChange : undefined} loading={loading} fmt={fmtPrice} />;
+    : <StockRow key={r.sym} symbol={r.sym} data={stocks[r.sym]} theme={theme} selected={selectedType === 'stock' && selected === r.sym} loading={loading} fmt={fmtPrice} />;
 
   return (
     <Box flexDirection="column" width="100%" height={termRows}>
@@ -1947,7 +2035,7 @@ function App({ realtime = false }) {
             </>
           ) : isNarrow ? (
             <Box flexDirection="column">
-              {(watchlistOnly ? allStocks.filter(s => watchlist.includes(s)) : allStocks).slice(0, listHeight - 3).map(sym => <StockRow key={sym} symbol={sym} data={stocks[sym]} theme={theme} selected={selectedType === 'stock' && selected === sym} tfChange={selected === sym ? priceChange : undefined} loading={loading} fmt={fmtPrice} />)}
+              {(watchlistOnly ? allStocks.filter(s => watchlist.includes(s)) : allStocks).slice(0, listHeight - 3).map(sym => <StockRow key={sym} symbol={sym} data={stocks[sym]} theme={theme} selected={selectedType === 'stock' && selected === sym} loading={loading} fmt={fmtPrice} />)}
             </Box>
           ) : (
             <Box>
@@ -1967,7 +2055,7 @@ function App({ realtime = false }) {
         <Box borderStyle="round" borderColor={theme.accent} paddingX={2} paddingY={1} position="absolute">
           <Text color={theme.accent} bold>
             {editMode === 'add_asset' ? `Add ${selectedType === 'crypto' ? 'crypto' : 'stock'} symbol: ` :
-             editMode === 'amount' ? 'Enter amount of ' : editMode === 'price' ? 'Enter buy price for ' : 'Alert when price crosses $'}
+             editMode === 'amount' ? 'Enter amount of ' : editMode === 'price' ? 'Enter buy price in USD for ' : 'Alert when price crosses $'}
             {editMode !== 'add_asset' && selected.replace('USDT', '') + ': '}
           </Text>
           <Text color="white" bold> {editValue || (editMode === 'add_asset' ? '' : '0')}</Text>
@@ -2007,9 +2095,9 @@ function App({ realtime = false }) {
           </Box>
         )}
 
-        {chartType === 'candle'
+        {chartUnavailable || (chartType === 'candle'
           ? <CandlestickChart candles={chartData} height={chartHeight} logScale={logScale} theme={theme} fmt={fmtPrice} />
-          : <LineChart data={chartData.map(c => c.c)} height={chartHeight} logScale={logScale} theme={theme} fmt={fmtPrice} />
+          : <LineChart data={chartData.map(c => c.c)} height={chartHeight} logScale={logScale} theme={theme} fmt={fmtPrice} />)
         }
 
         {/* Technical Indicators Display */}
@@ -2059,7 +2147,7 @@ function App({ realtime = false }) {
 
       {/* Status Bar */}
       <Box borderStyle="single" borderColor={theme.secondary} width="100%">
-        <StatusBar theme={theme} loading={loading} fearGreed={fearGreed} btcDominance={btcDominance} alertMsg={alertMsg} searchQuery={searchQuery} currency={currency} watchlistOnly={watchlistOnly} realtime={realtime} />
+        <StatusBar theme={theme} loading={loading} fearGreed={fearGreed} btcDominance={btcDominance} alertMsg={alertMsg} searchQuery={searchQuery} currency={currency} watchlistOnly={watchlistOnly} realtime={realtime} feed={feed} stocksStale={stocksStale} />
       </Box>
     </Box>
   );
