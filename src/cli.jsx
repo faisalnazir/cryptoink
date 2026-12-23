@@ -1009,13 +1009,15 @@ function App({ realtime = false }) {
     }
   }, [prices, alerts]);
 
+  // USD price of a holding, or null while it is unknown (never treat that as 0)
+  const priceOf = h => (h.isStock ? stocks[h.symbol]?.price : prices[h.symbol + 'USDT']) || null;
+
   // Track portfolio value history
   useEffect(() => {
     if (!portfolio.holdings.length || !Object.keys(prices).length) return;
-    const total = portfolio.holdings.reduce((a, h) => {
-      const price = h.isStock ? (stocks[h.symbol]?.price || 0) : (prices[h.symbol + 'USDT'] || 0);
-      return a + h.amount * price;
-    }, 0);
+    // A snapshot is permanent, so wait until every holding has a price
+    if (portfolio.holdings.some(h => priceOf(h) === null)) return;
+    const total = portfolio.holdings.reduce((a, h) => a + h.amount * priceOf(h), 0);
     if (total <= 0) return;
     const now = Date.now();
     const today = new Date(now).toDateString();
@@ -1555,7 +1557,9 @@ function App({ realtime = false }) {
   const windowOpen = chartData.length > 1 ? chartData[0].o : 0;
   const priceChange = windowOpen > 0 ? ((chartData[chartData.length - 1].c - windowOpen) / windowOpen * 100) : 0;
   const displaySymbol = selectedType === 'crypto' ? selected.replace('USDT', '') + '/USDT' : selectedType === 'stock' ? selected : 'Portfolio';
-  const portfolioTotal = portfolio.holdings.reduce((a, h) => a + h.amount * (h.isStock ? (stocks[h.symbol]?.price || 0) : (prices[h.symbol + 'USDT'] || 0)), 0);
+  const portfolioTotal = portfolio.holdings.reduce((a, h) => a + h.amount * (priceOf(h) ?? 0), 0);
+  const unpriced = portfolio.holdings.filter(h => priceOf(h) === null).length;
+  const totalNote = unpriced ? ` (excludes ${unpriced} unpriced)` : '';
 
   // Help screen
   if (showHelp) {
@@ -1578,25 +1582,26 @@ function App({ realtime = false }) {
           <Box flexDirection="column" borderStyle="round" borderColor={theme.accent} paddingX={1} flexGrow={1}>
             <Box justifyContent="space-between">
               <Text color={theme.accent} bold>━━ PORTFOLIO ━━</Text>
-              <Text color={theme.primary} bold>Total: {fmtPrice(portfolioTotal)}</Text>
+              <Text color={theme.primary} bold>Total: {fmtPrice(portfolioTotal)}{totalNote}</Text>
               <Text color={priceChange >= 0 ? theme.bull : theme.bear}>{priceChange >= 0 ? '▲' : '▼'} {Math.abs(priceChange).toFixed(2)}%</Text>
             </Box>
             <Box marginTop={1}>
               <Box flexDirection="column" marginRight={2}>
                 <Text color={theme.secondary} bold>{'Symbol'.padEnd(8)}{'Amount'.padStart(12)}{'Value'.padStart(14)}{'P&L'.padStart(12)}</Text>
                 {portfolio.holdings.slice(0, listHeight - 3).map(h => {
-                  const price = h.isStock ? (stocks[h.symbol]?.price || 0) : (prices[h.symbol + 'USDT'] || 0);
+                  const price = priceOf(h);
                   const value = h.amount * price;
                   const cost = h.amount * h.buyPrice;
                   const pnl = value - cost;
                   const pnlPct = cost > 0 ? (pnl / cost) * 100 : 0;
-                  const fmt = n => n.toLocaleString(undefined, {maximumFractionDigits: 0});
                   return (
                     <Text key={h.symbol}>
                       <Text color={theme.primary}>{h.symbol.padEnd(8)}</Text>
                       <Text color="white">{h.amount.toFixed(h.isStock ? 0 : 4).padStart(12)}</Text>
-                      <Text color="white">{('$' + fmt(value)).padStart(14)}</Text>
-                      <Text color={pnl >= 0 ? theme.bull : theme.bear}>{((pnl >= 0 ? '+$' : '-$') + fmt(Math.abs(pnl))).padStart(12)} ({pnlPct >= 0 ? '+' : ''}{pnlPct.toFixed(1)}%)</Text>
+                      <Text color="white">{(price === null ? '---' : fmtPrice(value)).padStart(14)}</Text>
+                      {price === null
+                        ? <Text color={theme.secondary}>{'---'.padStart(12)}</Text>
+                        : <Text color={pnl >= 0 ? theme.bull : theme.bear}>{((pnl >= 0 ? '+' : '-') + fmtPrice(Math.abs(pnl))).padStart(12)} ({pnlPct >= 0 ? '+' : ''}{pnlPct.toFixed(1)}%)</Text>}
                     </Text>
                   );
                 })}
@@ -1907,20 +1912,20 @@ function App({ realtime = false }) {
         <Box flexDirection="column" borderStyle="round" borderColor={theme.accent} paddingX={1}>
           <Text color={theme.accent} bold>━━ {hideAmounts ? 'PRICES' : portfolio.holdings.length > 0 ? 'PORTFOLIO' : 'WATCHLIST'} ({currency}) ━━</Text>
           {items.map(h => {
-            const price = h.isStock ? (stocks[h.symbol]?.price || 0) : (prices[h.symbol + 'USDT'] || 0);
+            const price = priceOf(h);
             const change = h.isStock ? (stocks[h.symbol]?.changePercent || 0) : (allCandles[h.symbol + 'USDT'] || 0);
             const value = h.amount * price;
             const color = change >= 0 ? theme.bull : theme.bear;
             return (
               <Text key={h.symbol}>
                 <Text color={theme.primary} bold>{h.symbol.padEnd(6)}</Text>
-                <Text color="white">{fmtPrice(price).padStart(14)}</Text>
+                <Text color="white">{(price === null ? '---' : fmtPrice(price)).padStart(14)}</Text>
                 <Text color={color}>{((change >= 0 ? ' ▲' : ' ▼') + Math.abs(change).toFixed(2) + '%').padStart(9)}</Text>
-                {!hideAmounts && portfolio.holdings.length > 0 && <Text color={theme.secondary}>{fmtPrice(value).padStart(14)}</Text>}
+                {!hideAmounts && portfolio.holdings.length > 0 && <Text color={theme.secondary}>{(price === null ? '---' : fmtPrice(value)).padStart(14)}</Text>}
               </Text>
             );
           })}
-          {!hideAmounts && portfolio.holdings.length > 0 && <Text color={theme.accent} bold>Total: {fmtPrice(portfolioTotal)}</Text>}
+          {!hideAmounts && portfolio.holdings.length > 0 && <Text color={theme.accent} bold>Total: {fmtPrice(portfolioTotal)}{totalNote}</Text>}
         </Box>
         {showChart && (
           <Box flexDirection="column" borderStyle="round" borderColor={theme.secondary} paddingX={1} flexGrow={1}>
@@ -2028,7 +2033,7 @@ function App({ realtime = false }) {
         <Box borderStyle="round" borderColor={theme.accent} paddingX={2} paddingY={1} position="absolute">
           <Text color={theme.accent} bold>
             {editMode === 'add_asset' ? `Add ${selectedType === 'crypto' ? 'crypto' : 'stock'} symbol: ` :
-             editMode === 'amount' ? 'Enter amount of ' : editMode === 'price' ? 'Enter buy price for ' : 'Alert when price crosses $'}
+             editMode === 'amount' ? 'Enter amount of ' : editMode === 'price' ? 'Enter buy price in USD for ' : 'Alert when price crosses $'}
             {editMode !== 'add_asset' && selected.replace('USDT', '') + ': '}
           </Text>
           <Text color="white" bold> {editValue || (editMode === 'add_asset' ? '' : '0')}</Text>
