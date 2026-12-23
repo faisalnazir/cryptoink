@@ -14,6 +14,7 @@ import {
   CONFIG_DIR, PORTFOLIO_FILE, PORTFOLIO_HISTORY_FILE, WATCHLIST_FILE,
   ALERTS_FILE, CUSTOM_ASSETS_FILE, UI_STATE_FILE, loadJson, saveJson,
 } from './constants.js';
+import { openUrl } from './open-url.js';
 
 const yahooFinance = new YahooFinance({ suppressNotices: ['yahooSurvey'] });
 
@@ -885,10 +886,10 @@ function App({ realtime = false }) {
       if (input === 'j' || key.downArrow) setSelectedNewsIndex(i => Math.min(newsData.length - 1, i + 1));
       if (input === 'k' || key.upArrow) setSelectedNewsIndex(i => Math.max(0, i - 1));
       if (key.return && newsData[selectedNewsIndex]) {
-        const { execSync } = require('child_process');
-        try {
-          execSync(`open "${newsData[selectedNewsIndex].url}"`, { stdio: 'ignore' });
-        } catch {}
+        openUrl(newsData[selectedNewsIndex].url, message => {
+          setAlertMsg(message);
+          setTimeout(() => setAlertMsg(null), 8000);
+        });
       }
     }
 
