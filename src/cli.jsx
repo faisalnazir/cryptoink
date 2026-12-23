@@ -588,7 +588,11 @@ function App({ realtime = false }) {
   const [editMode, setEditMode] = useState(null);
   const [editValue, setEditValue] = useState('');
   const [alerts, setAlerts] = useState(() => loadJson(ALERTS_FILE, []));
-  const [alertMsg, setAlertMsg] = useState(null);
+  // A fired price alert stays until dismissed; other notices must not wipe it
+  const [notice, setAlertMsg] = useState(null);
+  const [fired, setFired] = useState(null);
+  const alertMsg = fired ? `${fired} (Esc to dismiss)` : notice;
+  useInput((_, key) => { if (key.escape) setFired(null); });
   const [portfolioHistory, setPortfolioHistory] = useState(() => loadJson(PORTFOLIO_HISTORY_FILE, []));
   const [calcPortfolioHistory, setCalcPortfolioHistory] = useState([]);
   const [searchQuery, setSearchQuery] = useState(null);
@@ -954,17 +958,35 @@ function App({ realtime = false }) {
   // Check alerts
   useEffect(() => {
     if (!alerts.length) return;
+    const remaining = [];
+    const hits = [];
+    let changed = false;
     for (const alert of alerts) {
       const price = prices[alert.symbol + 'USDT'];
-      if (!price) continue;
-      const crossed = (alert.startPrice < alert.target && price >= alert.target) || 
-                      (alert.startPrice > alert.target && price <= alert.target);
-      if (crossed) {
-        const direction = price >= alert.target ? 'above' : 'below';
-        setAlertMsg(`🔔 ${alert.symbol} crossed ${direction} $${alert.target}! Now: $${price.toFixed(2)}`);
-        setAlerts(a => a.filter(x => x !== alert));
-        saveJson(ALERTS_FILE, alerts.filter(x => x !== alert));
+      if (!price) {
+        remaining.push(alert);
+      } else if (!(alert.startPrice > 0)) {
+        // Set before a price had loaded: the first price seen is the starting point
+        remaining.push({ ...alert, startPrice: price });
+        changed = true;
+      } else {
+        const falling = alert.startPrice > alert.target;
+        if (falling ? price <= alert.target : price >= alert.target) {
+          const now = price.toLocaleString('en-US', { maximumSignificantDigits: 6 });
+          hits.push(`🔔 ${alert.symbol} ${falling ? 'fell' : 'rose'} to $${now} (alert $${alert.target})`);
+          changed = true;
+        } else {
+          remaining.push(alert);
+        }
       }
+    }
+    if (!changed) return;
+    // Save once, so alerts that fire together are all removed
+    setAlerts(remaining);
+    saveJson(ALERTS_FILE, remaining);
+    if (hits.length) {
+      setFired(previous => [previous, ...hits].filter(Boolean).join(' │ '));
+      process.stdout.write('\x07'); // terminal bell
     }
   }, [prices, alerts]);
 
