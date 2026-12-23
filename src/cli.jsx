@@ -258,6 +258,26 @@ class ErrorBoundary extends Component {
   }
 }
 
+const NO_DATA = [];
+
+// Data fetched for one symbol and timeframe must never be drawn under another.
+// `data: null` records that the fetch for `key` returned nothing.
+function useKeyed(key) {
+  const [entry, setEntry] = useState({ key: null, data: NO_DATA });
+  const current = entry.key === key;
+  return [(current && entry.data) || NO_DATA, current && entry.data === null, setEntry];
+}
+
+// Binds one effect run to `key`: replies arriving after cleanup are dropped
+function writer(key, setEntry) {
+  let cancelled = false, received = false;
+  return {
+    set: data => { received = true; if (!cancelled) setEntry({ key, data }); },
+    settle: () => { if (!cancelled && !received) setEntry(e => e.key === key ? e : { key, data: null }); },
+    cancel: () => { cancelled = true; },
+  };
+}
+
 const LineChart = memo(function LineChart({ data, height = 12, logScale = false, theme, fmt }) {
   const { columns = 80 } = process.stdout;
   if (data.length < 2) return <Text color={theme.secondary}><Spinner type="dots" /> Loading chart...</Text>;
@@ -595,13 +615,10 @@ function App({ realtime = false }) {
   const [alerts, setAlerts] = useState(() => loadJson(ALERTS_FILE, []));
   const [alertMsg, setAlertMsg] = useState(null);
   const [portfolioHistory, setPortfolioHistory] = useState(() => loadJson(PORTFOLIO_HISTORY_FILE, []));
-  const [calcPortfolioHistory, setCalcPortfolioHistory] = useState([]);
   const [searchQuery, setSearchQuery] = useState(null);
   const [interval, setIntervalIdx] = useState(uiState.interval !== undefined ? uiState.interval : 2);
   const [chartType, setChartType] = useState('line');
-  const [candles, setCandles] = useState([]);
   const [allCandles, setAllCandles] = useState({});
-  const [stockCandles, setStockCandles] = useState([]);
   const [logScale, setLogScale] = useState(false);
   const [themeIdx, setThemeIdx] = useState(uiState.themeIdx || 0);
   const [minimalMode, setMinimalMode] = useState(0); 
@@ -643,6 +660,11 @@ function App({ realtime = false }) {
   const [selectedNewsIndex, setSelectedNewsIndex] = useState(0);
   const [correlationSymbols, setCorrelationSymbols] = useState(['BTC', 'ETH', 'SOL', 'BNB', 'XRP']);
 
+  const candleKey = `${selected}|${interval}`;
+  const historyKey = `${interval}|${portfolio.holdings.map(h => `${h.symbol}:${h.amount}`).join(',')}`;
+  const [candles, candlesFailed, setCandleEntry] = useKeyed(candleKey);
+  const [stockCandles, stockCandlesFailed, setStockEntry] = useKeyed(candleKey);
+  const [calcPortfolioHistory, historyFailed, setHistoryEntry] = useKeyed(historyKey);
   // Tell the user about damaged or unwritable settings files
   useEffect(() => {
     let shown = 0;
@@ -1010,6 +1032,8 @@ function App({ realtime = false }) {
   // Portfolio intervals: 1D, 1W, 1Y, 5Y, 10Y
   useEffect(() => {
     if (selectedType !== 'portfolio' || !portfolio.holdings.length) return;
+    const out = writer(historyKey, setHistoryEntry);
+    const setCalcPortfolioHistory = out.set;
     const fetchPortfolioHistory = async () => {
       try {
         const cryptoHoldings = portfolio.holdings.filter(h => !h.isStock);
@@ -1055,7 +1079,6 @@ function App({ realtime = false }) {
         // Combine and align data
         const allData = [...cryptoData, ...stockData].filter(h => h.prices.length > 0);
         if (!allData.length) {
-          setCalcPortfolioHistory([]);
           return;
         }
         
@@ -1072,7 +1095,8 @@ function App({ realtime = false }) {
         setCalcPortfolioHistory(values);
       } catch (e) { console.error(e); }
     };
-    fetchPortfolioHistory();
+    fetchPortfolioHistory().then(out.settle);
+    return out.cancel;
   }, [selectedType, portfolio, interval]);
 
   useEffect(() => {
@@ -1211,6 +1235,8 @@ function App({ realtime = false }) {
   }, [customAssets]);
 
   useEffect(() => {
+    const out = writer(candleKey, setCandleEntry);
+    const setCandles = out.set;
     const fetchCandles = async () => {
       if (selectedType !== 'crypto') return;
       try {
@@ -1220,12 +1246,15 @@ function App({ realtime = false }) {
         setCandles(parsed);
       } catch {} // keep the last chart; the price feed reports connection problems
     };
-    fetchCandles();
-    const id = setInterval(fetchCandles, 10000);
-    return () => clearInterval(id);
+    const refresh = () => fetchCandles().then(out.settle);
+    refresh();
+    const id = setInterval(refresh, 10000);
+    return () => { out.cancel(); clearInterval(id); };
   }, [selected, interval, selectedType]);
 
   useEffect(() => {
+    const out = writer(candleKey, setStockEntry);
+    const setStockCandles = out.set;
     const fetchStockCandles = async () => {
       if (selectedType !== 'stock') return;
       try {
@@ -1250,9 +1279,10 @@ function App({ realtime = false }) {
         }
       } catch (e) { console.error(e); }
     };
-    fetchStockCandles();
-    const id = setInterval(fetchStockCandles, 60000);
-    return () => clearInterval(id);
+    const refresh = () => fetchStockCandles().then(out.settle);
+    refresh();
+    const id = setInterval(refresh, 60000);
+    return () => { out.cancel(); clearInterval(id); };
   }, [selected, interval, selectedType]);
 
   useEffect(() => {
@@ -1471,7 +1501,10 @@ function App({ realtime = false }) {
     }
 
     const chartCandles = selectedType === 'crypto' ? candles : stockCandles;
-    if (!chartCandles || chartCandles.length < 30) return;
+    if (chartCandles.length < 30) {
+      setCalculatedIndicators({ rsi: [], macd: null, ema: [], sr: null });
+      return;
+    }
 
     const closes = chartCandles.map(c => c.c);
 
@@ -1506,6 +1539,9 @@ function App({ realtime = false }) {
   const sorted = allCryptos.filter(s => prices[s] && (!watchlistOnly || watchlist.includes(s.replace('USDT', '')))).sort(sortFn[sortBy]);
   const currentPrice = selectedType === 'crypto' ? prices[selected] : stocks[selected]?.price;
   
+  const chartFailed = selectedType === 'crypto' ? candlesFailed : selectedType === 'stock' && stockCandlesFailed;
+  const chartUnavailable = chartFailed && <Text color={theme.bear}>✗ No chart data for {selected.replace('USDT', '')} at this timeframe</Text>;
+
   // Derived chart data with live updates
   let chartData = selectedType === 'crypto' ? candles : selectedType === 'stock' ? stockCandles : portfolioHistory.map(p => ({ o: p.v, h: p.v, l: p.v, c: p.v }));
   if (selectedType === 'crypto' && chartData.length > 0 && currentPrice) {
@@ -1577,7 +1613,9 @@ function App({ realtime = false }) {
               ))}
             </Box>
           </Box>
-          {calcPortfolioHistory.length > 1 
+          {historyFailed
+            ? <Text color={theme.bear}>✗ No historical data for these holdings</Text>
+            : calcPortfolioHistory.length > 1
             ? <LineChart data={calcPortfolioHistory.map(p => p.v)} height={chartHeight} logScale={logScale} theme={theme} fmt={fmtPrice} />
             : <Text color={theme.secondary}><Spinner type="dots" /> Loading historical data...</Text>
           }
@@ -1839,9 +1877,9 @@ function App({ realtime = false }) {
             </Box>
             <Text dimColor>F to exit</Text>
           </Box>
-          {chartType === 'candle' 
+          {chartUnavailable || (chartType === 'candle'
             ? <CandlestickChart candles={chartData} height={fullHeight} logScale={logScale} theme={theme} fmt={fmtPrice} />
-            : <LineChart data={chartData.map(c => c.c)} height={fullHeight} logScale={logScale} theme={theme} fmt={fmtPrice} />
+            : <LineChart data={chartData.map(c => c.c)} height={fullHeight} logScale={logScale} theme={theme} fmt={fmtPrice} />)
           }
         </Box>
       </Box>
@@ -2030,9 +2068,9 @@ function App({ realtime = false }) {
           </Box>
         )}
 
-        {chartType === 'candle'
+        {chartUnavailable || (chartType === 'candle'
           ? <CandlestickChart candles={chartData} height={chartHeight} logScale={logScale} theme={theme} fmt={fmtPrice} />
-          : <LineChart data={chartData.map(c => c.c)} height={chartHeight} logScale={logScale} theme={theme} fmt={fmtPrice} />
+          : <LineChart data={chartData.map(c => c.c)} height={chartHeight} logScale={logScale} theme={theme} fmt={fmtPrice} />)
         }
 
         {/* Technical Indicators Display */}
