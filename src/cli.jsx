@@ -378,7 +378,7 @@ const CandlestickChart = memo(function CandlestickChart({ candles, height = 12, 
   );
 });
 
-const StockRow = memo(function StockRow({ symbol, data, theme, selected, tfChange, loading, fmt }) {
+const StockRow = memo(function StockRow({ symbol, data, theme, selected, loading, fmt }) {
   if (!data) {
     return (
       <Box>
@@ -389,7 +389,7 @@ const StockRow = memo(function StockRow({ symbol, data, theme, selected, tfChang
     );
   }
   const { price, changePercent, marketState } = data;
-  const pct = tfChange !== undefined ? tfChange : changePercent;
+  const pct = changePercent;
   const color = pct >= 0 ? theme.bull : theme.bear;
   const arrow = pct >= 0 ? '▲' : '▼';
   const stateIcon = marketState === 'REGULAR' ? '●' : marketState === 'PRE' ? '◐' : marketState === 'POST' ? '◑' : '○';
@@ -1152,17 +1152,21 @@ function App({ realtime = false }) {
 
       try {
         const domData = await fetchJson('https://api.binance.com/api/v3/ticker/24hr');
-        const btcVol = domData.find(t => t.symbol === 'BTCUSDT')?.quoteVolume || 0;
-        const totalVol = domData.filter(t => t.symbol.endsWith('USDT')).reduce((a, t) => a + parseFloat(t.quoteVolume || 0), 0);
-        if (totalVol > 0) setBtcDominance((parseFloat(btcVol) / totalVol) * 100);
         const vols = Object.fromEntries(domData.filter(t => allCryptos.includes(t.symbol)).map(t => [t.symbol, parseFloat(t.quoteVolume)]));
         setVolumes(vols);
+      } catch {}
+
+      // Dominance is BTC's share of total crypto market cap
+      try {
+        const global = await fetchJson('https://api.coingecko.com/api/v3/global');
+        const share = global?.data?.market_cap_percentage?.btc;
+        if (share > 0) setBtcDominance(share);
       } catch {}
 
       try {
         const cgData = await fetchJson('https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&order=market_cap_desc&per_page=100&sparkline=false');
         const caps = {};
-        cgData.forEach(c => { caps[c.symbol.toUpperCase() + 'USDT'] = c.market_cap; });
+        cgData.forEach(c => { caps[c.symbol.toUpperCase() + 'USDT'] ??= c.market_cap; });
         setMarketCaps(caps);
       } catch {}
 
@@ -1260,9 +1264,9 @@ function App({ realtime = false }) {
           try {
             const data = await fetchJson(`https://api.binance.com/api/v3/klines?symbol=${symbol}&interval=${api}&limit=2`);
             if (data.length >= 2) {
-              const open = +data[0][1];
+              const previousClose = +data[data.length - 2][4];
               const close = +data[data.length - 1][4];
-              results[symbol] = ((close - open) / open) * 100;
+              results[symbol] = ((close - previousClose) / previousClose) * 100;
             }
           } catch {}
         }));
@@ -1284,10 +1288,9 @@ function App({ realtime = false }) {
     if (selectedType !== 'gainers' || gainersType !== 'crypto') return;
     const fetchGainers = async () => {
       try {
-        const orderMap = { '1h': 'percent_change_1h_desc', '24h': 'percent_change_24h_desc', '7d': 'percent_change_7d_desc' };
-        const order = orderMap[gainersTimeframe] || 'percent_change_24h_desc';
-        const res = await fetch(`https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&order=${order}&per_page=50&page=1&sparkline=false&price_change_percentage=1h,24h,7d`);
+        const res = await fetch('https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&order=market_cap_desc&per_page=250&page=1&sparkline=false&price_change_percentage=1h,24h,7d');
         const data = await res.json();
+        const key = gainersTimeframe === '1h' ? 'change1h' : gainersTimeframe === '7d' ? 'change7d' : 'change24h';
         setGainersData(Array.isArray(data) ? data.map(c => ({
           symbol: c.symbol.toUpperCase(),
           name: c.name,
@@ -1297,7 +1300,7 @@ function App({ realtime = false }) {
           change7d: c.price_change_percentage_7d_in_currency || 0,
           volume: c.total_volume,
           cap: c.market_cap
-        })) : []);
+        })).sort((a, b) => b[key] - a[key]) : []);
       } catch (e) { console.error('Gainers fetch error:', e.message); }
     };
     fetchGainers();
@@ -1320,7 +1323,7 @@ function App({ realtime = false }) {
         cap: s.cap || 0
       }))
       .sort((a, b) => b.change24h - a.change24h);
-    setGainersData(data.slice(0, 50));
+    setGainersData(data);
   }, [selectedType, gainersType, stocks]);
 
   // Fetch New Listings (Binance new symbols)
@@ -1603,18 +1606,24 @@ function App({ realtime = false }) {
   if (selectedType === 'gainers') {
     const termRows = process.stdout.rows || 40;
     const listHeight = termRows - 6;
-    const changeKey = gainersTimeframe === '1h' ? 'change1h' : gainersTimeframe === '24h' ? 'change24h' : 'change7d';
+    // Stock quotes only carry the day's change
+    const timeframe = gainersType === 'stock' ? '24h' : gainersTimeframe;
+    const changeKey = timeframe === '1h' ? 'change1h' : timeframe === '24h' ? 'change24h' : 'change7d';
+    // Best performers first, then the worst, filling the available rows
+    const rows = Math.max(2, listHeight - 3);
+    const top = Math.ceil(rows / 2);
+    const movers = gainersData.length <= rows ? gainersData : [...gainersData.slice(0, top), ...gainersData.slice(-(rows - top))];
 
     return (
       <Box flexDirection="column" width="100%" height={termRows}>
         <Box flexDirection="column" borderStyle="round" borderColor={theme.accent} paddingX={1} flexGrow={1}>
           <Box justifyContent="space-between">
             <Text color={theme.accent} bold>━━ GAINERS/LOSERS ({gainersType.toUpperCase()}) ━━</Text>
-            <Text color={theme.secondary}>C:Type │ D:{gainersTimeframe.toUpperCase()}</Text>
+            <Text color={theme.secondary}>C:Type │ D:{timeframe.toUpperCase()}</Text>
           </Box>
           <Box flexDirection="column" marginTop={1}>
-            <Text color={theme.secondary}>{'Symbol'.padEnd(8)}{'Price'.padStart(12)}{gainersTimeframe === '1h' ? ' 1H'.padStart(8) : gainersTimeframe === '24h' ? ' 24H'.padStart(8) : ' 7D'.padStart(8)}{'Volume'.padStart(12)}</Text>
-            {gainersData.slice(0, listHeight - 3).map((item, i) => {
+            <Text color={theme.secondary}>{'Symbol'.padEnd(8)}{'Price'.padStart(12)}{timeframe.toUpperCase().padStart(8)}{'Volume'.padStart(12)}</Text>
+            {movers.map((item, i) => {
               const change = item[changeKey] || 0;
               const color = change >= 0 ? theme.bull : theme.bear;
               const arrow = change >= 0 ? '▲' : '▼';
@@ -1912,7 +1921,7 @@ function App({ realtime = false }) {
   }
   const renderStockRow = (r, i) => r.header
     ? <Text key={`${r.header}${i}`} dimColor>{' ' + r.header}</Text>
-    : <StockRow key={r.sym} symbol={r.sym} data={stocks[r.sym]} theme={theme} selected={selectedType === 'stock' && selected === r.sym} tfChange={selected === r.sym ? priceChange : undefined} loading={loading} fmt={fmtPrice} />;
+    : <StockRow key={r.sym} symbol={r.sym} data={stocks[r.sym]} theme={theme} selected={selectedType === 'stock' && selected === r.sym} loading={loading} fmt={fmtPrice} />;
 
   return (
     <Box flexDirection="column" width="100%" height={termRows}>
@@ -1961,7 +1970,7 @@ function App({ realtime = false }) {
             </>
           ) : isNarrow ? (
             <Box flexDirection="column">
-              {(watchlistOnly ? allStocks.filter(s => watchlist.includes(s)) : allStocks).slice(0, listHeight - 3).map(sym => <StockRow key={sym} symbol={sym} data={stocks[sym]} theme={theme} selected={selectedType === 'stock' && selected === sym} tfChange={selected === sym ? priceChange : undefined} loading={loading} fmt={fmtPrice} />)}
+              {(watchlistOnly ? allStocks.filter(s => watchlist.includes(s)) : allStocks).slice(0, listHeight - 3).map(sym => <StockRow key={sym} symbol={sym} data={stocks[sym]} theme={theme} selected={selectedType === 'stock' && selected === sym} loading={loading} fmt={fmtPrice} />)}
             </Box>
           ) : (
             <Box>
