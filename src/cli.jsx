@@ -12,9 +12,10 @@ import { join } from 'path';
 import {
   TOP_25, DAT_STOCKS, MAG7_STOCKS, AI_STOCKS, ALL_STOCKS,
   CONFIG_DIR, PORTFOLIO_FILE, PORTFOLIO_HISTORY_FILE, WATCHLIST_FILE,
-  ALERTS_FILE, CUSTOM_ASSETS_FILE, UI_STATE_FILE, loadJson, saveJson,
+  ALERTS_FILE, CUSTOM_ASSETS_FILE, UI_STATE_FILE, loadJson, saveJson, storageWarnings,
 } from './constants.js';
 import { fetchJson, describeError } from './net.js';
+import { openUrl } from './open-url.js';
 
 const yahooFinance = new YahooFinance({ suppressNotices: ['yahooSurvey'] });
 
@@ -642,6 +643,20 @@ function App({ realtime = false }) {
   const [selectedNewsIndex, setSelectedNewsIndex] = useState(0);
   const [correlationSymbols, setCorrelationSymbols] = useState(['BTC', 'ETH', 'SOL', 'BNB', 'XRP']);
 
+  // Tell the user about damaged or unwritable settings files
+  useEffect(() => {
+    let shown = 0;
+    const check = () => {
+      if (storageWarnings.length > shown) {
+        shown = storageWarnings.length;
+        setAlertMsg(`⚠ ${storageWarnings[shown - 1]}`);
+      }
+    };
+    check();
+    const id = setInterval(check, 1000);
+    return () => clearInterval(id);
+  }, []);
+
   // Save UI State — debounced so arrow-key navigation doesn't hit the disk per keypress,
   // with a synchronous flush on exit so the last change isn't lost
   const uiStateRef = useRef(null);
@@ -705,9 +720,11 @@ function App({ realtime = false }) {
   }, [currency, gbpRate, currency === 'BTC' ? btcPrice : 0]);
 
   useInput((input, key) => {
-    // Quit always works
-    if (input === 'q' && searchQuery === null) process.exit(0);
-    if (input === 'h' || key.escape) { setShowHelp(h => input === 'h' ? !h : false); if (input === 'h') return; }
+    // While text is being typed, letters are text and not commands (Ctrl+C still quits)
+    const typing = editMode !== null || searchQuery !== null;
+    if (input === 'q' && !typing) process.exit(0);
+    if (input === 'h' && !typing) { setShowHelp(h => !h); return; }
+    if (key.escape) setShowHelp(false);
     if (showHelp) return;
     
     if (editMode) {
@@ -772,8 +789,10 @@ function App({ realtime = false }) {
         setAlertMsg(null);
       } else if (key.backspace || key.delete) {
         setEditValue(v => v.slice(0, -1));
-      } else if (editMode === 'add_asset' ? input.match(/[a-zA-Z0-9]/) : input.match(/[0-9.]/)) {
-        setEditValue(v => v + input);
+      } else {
+        // Filter each character: pasted text such as "1,000" arrives in one piece
+        const accepted = input.replace(editMode === 'add_asset' ? /[^a-zA-Z0-9]/g : /[^0-9.]/g, '');
+        if (accepted) setEditValue(v => v + accepted);
       }
       return;
     }
@@ -852,13 +871,6 @@ function App({ realtime = false }) {
     }
 
     // New feature key bindings
-    if (input === 'g' && selectedType !== 'gainers') {
-      // G for Gainers - only if not already on gainers screen
-      // Don't conflict with currency toggle in other contexts
-      if (['crypto', 'stock', 'portfolio', 'fundamentals'].includes(selectedType)) {
-        setCurrency(c => c === 'USD' ? 'GBP' : c === 'GBP' ? 'BTC' : 'USD');
-      }
-    }
     if (input === 'o') { // O for cOrrelation
       setSelectedType('correlation');
       setSelected('BTCUSDT');
@@ -892,10 +904,10 @@ function App({ realtime = false }) {
       if (input === 'j' || key.downArrow) setSelectedNewsIndex(i => Math.min(newsData.length - 1, i + 1));
       if (input === 'k' || key.upArrow) setSelectedNewsIndex(i => Math.max(0, i - 1));
       if (key.return && newsData[selectedNewsIndex]) {
-        const { execSync } = require('child_process');
-        try {
-          execSync(`open "${newsData[selectedNewsIndex].url}"`, { stdio: 'ignore' });
-        } catch {}
+        openUrl(newsData[selectedNewsIndex].url, message => {
+          setAlertMsg(message);
+          setTimeout(() => setAlertMsg(null), 8000);
+        });
       }
     }
 
@@ -1506,6 +1518,15 @@ function App({ realtime = false }) {
   const displaySymbol = selectedType === 'crypto' ? selected.replace('USDT', '') + '/USDT' : selectedType === 'stock' ? selected : 'Portfolio';
   const portfolioTotal = portfolio.holdings.reduce((a, h) => a + h.amount * (h.isStock ? (stocks[h.symbol]?.price || 0) : (prices[h.symbol + 'USDT'] || 0)), 0);
 
+  // Help screen
+  if (showHelp) {
+    return (
+      <Box flexDirection="column" alignItems="center" justifyContent="center" width="100%" height={process.stdout.rows || 40}>
+        <HelpScreen theme={theme} />
+      </Box>
+    );
+  }
+
   // Full screen portfolio view
   if (selectedType === 'portfolio') {
     const termRows = process.stdout.rows || 40;
@@ -1783,15 +1804,6 @@ function App({ realtime = false }) {
         <Box borderStyle="single" borderColor={theme.secondary} width="100%">
           <StatusBar theme={theme} loading={loading} fearGreed={fearGreed} btcDominance={btcDominance} alertMsg={alertMsg} searchQuery={searchQuery} currency={currency} watchlistOnly={watchlistOnly} realtime={realtime} feed={feed} stocksStale={stocksStale} />
         </Box>
-      </Box>
-    );
-  }
-
-  // Help screen
-  if (showHelp) {
-    return (
-      <Box flexDirection="column" alignItems="center" justifyContent="center" width="100%" height={process.stdout.rows || 40}>
-        <HelpScreen theme={theme} />
       </Box>
     );
   }
