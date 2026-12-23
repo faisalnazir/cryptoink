@@ -12,7 +12,7 @@ import { join } from 'path';
 import {
   TOP_25, DAT_STOCKS, MAG7_STOCKS, AI_STOCKS, ALL_STOCKS,
   CONFIG_DIR, PORTFOLIO_FILE, PORTFOLIO_HISTORY_FILE, WATCHLIST_FILE,
-  ALERTS_FILE, CUSTOM_ASSETS_FILE, UI_STATE_FILE, loadJson, saveJson,
+  ALERTS_FILE, CUSTOM_ASSETS_FILE, UI_STATE_FILE, loadJson, saveJson, storageWarnings,
 } from './constants.js';
 import { openUrl } from './open-url.js';
 
@@ -635,6 +635,20 @@ function App({ realtime = false }) {
   const [calculatedIndicators, setCalculatedIndicators] = useState({ rsi: [], macd: null, ema: [], sr: null });
   const [selectedNewsIndex, setSelectedNewsIndex] = useState(0);
   const [correlationSymbols, setCorrelationSymbols] = useState(['BTC', 'ETH', 'SOL', 'BNB', 'XRP']);
+
+  // Tell the user about damaged or unwritable settings files
+  useEffect(() => {
+    let shown = 0;
+    const check = () => {
+      if (storageWarnings.length > shown) {
+        shown = storageWarnings.length;
+        setAlertMsg(`⚠ ${storageWarnings[shown - 1]}`);
+      }
+    };
+    check();
+    const id = setInterval(check, 1000);
+    return () => clearInterval(id);
+  }, []);
 
   // Save UI State — debounced so arrow-key navigation doesn't hit the disk per keypress,
   // with a synchronous flush on exit so the last change isn't lost
