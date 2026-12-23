@@ -1,26 +1,23 @@
-#!/bin/bash
-set -e
+#!/usr/bin/env bash
+# Updates an installation made by install.sh: pulls, then runs the current installer.
+set -euo pipefail
 
-echo "🔄 Updating CryptoInk..."
-
-INSTALL_DIR="$HOME/.cryptoink/repo"
-BIN_DIR="$HOME/.local/bin"
-
-if [ ! -d "$INSTALL_DIR" ]; then
-    echo "❌ CryptoInk not found. Run install.sh first."
+fail() {
+    echo "❌ $*" >&2
     exit 1
-fi
+}
 
-cd "$INSTALL_DIR"
-git pull
+main() {
+    echo "🔄 Updating CryptoInk..."
 
-echo "📦 Updating dependencies..."
-bun install
+    local repo="${HOME:?HOME is not set}/.cryptoink/repo"
+    [ -d "$repo/.git" ] || fail "CryptoInk not found. Run install.sh first."
 
-echo "🔨 Compiling..."
-bun build src/cli.jsx --compile --outfile cryptoink
+    # Earlier versions of these scripts could rewrite these, which blocks the pull
+    git -C "$repo" checkout -q -- bun.lock package.json
+    git -C "$repo" pull --ff-only || fail "Could not update $repo. Check your connection, or move that folder aside and run install.sh again."
 
-cp cryptoink "$BIN_DIR/cryptoink"
-chmod +x "$BIN_DIR/cryptoink"
+    exec bash "$repo/install.sh"
+}
 
-echo "✅ CryptoInk updated successfully!"
+main "$@"
